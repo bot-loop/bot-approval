@@ -1,3 +1,3 @@
-module github.com/dj258255/bot-approval
+module github.com/bot-loop/bot-approval
 
 go 1.27
