@@ -12,6 +12,7 @@
 package approval
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -29,6 +30,9 @@ var (
 	ErrAlreadyExecuted  = errors.New("이미 실행된 제안")
 	ErrRejected         = errors.New("거절된 제안")
 	ErrInvalidArguments = errors.New("실행 직전 인자 검사 실패")
+
+	ErrDuplicateProposal = errors.New("같은 ID의 제안이 이미 있음")
+	ErrInvalidProposal   = errors.New("제안 형식 오류")
 )
 
 // Proposal은 봇이 낸 변경 제안이다.
@@ -41,37 +45,36 @@ type Proposal struct {
 	BoundSHA    string // 제안이 근거로 삼은 커밋. 없으면 빈 문자열
 	ExpiresAt   time.Time
 	Required    int // 필요한 서로 다른 승인자 수. 0이면 1
+	// TraceParent는 제안을 만든 봇 실행의 W3C traceparent다. #3에서 승인 경과 span을 같은 trace에 붙일 때 쓴다.
+	TraceParent string
 }
 
 // Handler는 등록된 행동 하나다. Check는 실행 직전 인자 검사, Run은 실제 변경이다.
 type Handler struct {
 	Approvers func(approver string) bool
-	Check     func(target string) error
-	Run       func(target string) error
+	Check     func(ctx context.Context, target string) error
+	Run       func(ctx context.Context, target string) error
+	// MinApprovals는 이 행동에 필요한 최소 승인자 수다. 제안의 Required가 더 작으면 이 값으로 올린다.
+	MinApprovals int
 }
 
-type state struct {
-	p        Proposal
-	approved map[string]bool
-	rejected bool
-	executed bool
-	runErr   error
-}
-
-// Gate는 제안과 승인 상태를 들고 있다. 운영에서는 Store를 DB로 바꾼다.
+// Gate는 핸들러를 들고, 제안 상태는 Store에 맡긴다.
 type Gate struct {
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	handlers map[string]Handler
-	props    map[string]*state
+	store    Store
 	now      func() time.Time
 }
 
-// New는 빈 게이트를 만든다. now가 nil이면 time.Now를 쓴다.
-func New(now func() time.Time) *Gate {
+// New는 게이트를 만든다. store가 nil이면 NewMemStore, now가 nil이면 time.Now를 쓴다.
+func New(store Store, now func() time.Time) *Gate {
+	if store == nil {
+		store = NewMemStore()
+	}
 	if now == nil {
 		now = time.Now
 	}
-	return &Gate{handlers: map[string]Handler{}, props: map[string]*state{}, now: now}
+	return &Gate{handlers: map[string]Handler{}, store: store, now: now}
 }
 
 // Register는 버튼 이름에 핸들러를 붙인다.
@@ -81,18 +84,32 @@ func (g *Gate) Register(action string, h Handler) {
 	g.handlers[action] = h
 }
 
-// Propose는 봇의 제안을 받아 둔다. 등록되지 않은 행동은 받지 않는다.
-func (g *Gate) Propose(p Proposal) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if _, ok := g.handlers[p.Action]; !ok {
+func (g *Gate) handler(action string) (Handler, bool) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	h, ok := g.handlers[action]
+	return h, ok
+}
+
+// Propose는 봇의 제안을 받아 둔다. 등록되지 않은 행동, 빈 ID·요청자·대상, 이미 만료된 제안,
+// 같은 ID의 제안은 받지 않는다.
+func (g *Gate) Propose(ctx context.Context, p Proposal) error {
+	h, ok := g.handler(p.Action)
+	if !ok {
 		return fmt.Errorf("%w: %s", ErrUnknownAction, p.Action)
 	}
-	if p.Required <= 0 {
-		p.Required = 1
+	for _, f := range []struct{ name, value string }{
+		{"ID", p.ID}, {"RequestedBy", p.RequestedBy}, {"Target", p.Target},
+	} {
+		if f.value == "" {
+			return fmt.Errorf("%w: %s 없음", ErrInvalidProposal, f.name)
+		}
 	}
-	g.props[p.ID] = &state{p: p, approved: map[string]bool{}}
-	return nil
+	if !g.now().Before(p.ExpiresAt) {
+		return ErrExpired
+	}
+	p.Required = max(p.Required, h.MinApprovals, 1)
+	return g.store.Create(ctx, p)
 }
 
 // Result는 승인 클릭 한 번의 결과다.
@@ -104,65 +121,74 @@ type Result struct {
 
 // Approve는 승인 버튼 콜백이다. currentSHA는 콜백 시점에 다시 읽은 대상 커밋이다.
 // 승인 수가 채워지면 그 자리에서 한 번 실행한다.
-func (g *Gate) Approve(id, approver, currentSHA string) (Result, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	st, ok := g.props[id]
-	if !ok {
-		return Result{}, ErrUnknownProposal
+//
+// 만료·SHA·요청자는 제안이 만들어진 뒤 바뀌지 않아 저장소 밖에서 본다.
+// 선점·거절·중복 클릭은 바뀌는 값이라 AddApproval에서 저장소가 다시 본다.
+func (g *Gate) Approve(ctx context.Context, id, approver, currentSHA string) (Result, error) {
+	rec, err := g.store.Get(ctx, id)
+	if err != nil {
+		return Result{}, err
 	}
-	res := Result{Approvals: len(st.approved), Required: st.p.Required}
+	p := rec.Proposal
+	res := Result{Approvals: len(rec.Approvers), Required: p.Required}
 	switch {
-	case st.executed:
+	case rec.Claimed:
 		return res, ErrAlreadyExecuted
-	case st.rejected:
+	case rec.Rejected:
 		return res, ErrRejected
-	case !g.now().Before(st.p.ExpiresAt):
+	case !g.now().Before(p.ExpiresAt):
 		return res, ErrExpired
-	case st.p.BoundSHA != "" && st.p.BoundSHA != currentSHA:
-		return res, fmt.Errorf("%w: 승인 대상 %s, 지금 %s", ErrSHAMismatch, st.p.BoundSHA, currentSHA)
-	case approver == st.p.RequestedBy:
+	case p.BoundSHA != "" && p.BoundSHA != currentSHA:
+		return res, fmt.Errorf("%w: 승인 대상 %s, 지금 %s", ErrSHAMismatch, p.BoundSHA, currentSHA)
+	case approver == p.RequestedBy:
 		return res, ErrSelfApproval
 	}
-	h := g.handlers[st.p.Action]
+	h, ok := g.handler(p.Action)
+	if !ok {
+		return res, fmt.Errorf("%w: %s", ErrUnknownAction, p.Action)
+	}
 	if h.Approvers == nil || !h.Approvers(approver) {
 		return res, ErrNotAllowed
 	}
-	if st.approved[approver] {
-		return res, ErrDuplicateClick
+	approvals, claimed, err := g.store.AddApproval(ctx, id, approver, g.now())
+	if err != nil {
+		return res, err
 	}
-	st.approved[approver] = true
-	res.Approvals = len(st.approved)
-	if res.Approvals < st.p.Required {
+	res.Approvals = approvals
+	if !claimed {
 		return res, nil
 	}
-	st.executed = true
+	var runErr error
 	if h.Check != nil {
-		if err := h.Check(st.p.Target); err != nil {
-			st.runErr = fmt.Errorf("%w: %v", ErrInvalidArguments, err)
-			return res, st.runErr
+		if err := h.Check(ctx, p.Target); err != nil {
+			runErr = fmt.Errorf("%w: %v", ErrInvalidArguments, err)
 		}
 	}
-	st.runErr = h.Run(st.p.Target)
-	res.Executed = st.runErr == nil
-	return res, st.runErr
+	if runErr == nil {
+		runErr = h.Run(ctx, p.Target)
+	}
+	res.Executed = runErr == nil
+	if finErr := g.store.Finish(ctx, id, runErr, g.now()); finErr != nil {
+		return res, errors.Join(runErr, fmt.Errorf("실행 결과 기록 실패: %w", finErr))
+	}
+	return res, runErr
 }
 
 // Reject는 거절 버튼 콜백이다. 허용된 승인자만 거절할 수 있다.
-func (g *Gate) Reject(id, approver string) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	st, ok := g.props[id]
-	if !ok {
-		return ErrUnknownProposal
+func (g *Gate) Reject(ctx context.Context, id, approver string) error {
+	rec, err := g.store.Get(ctx, id)
+	if err != nil {
+		return err
 	}
-	if st.executed {
+	if rec.Claimed {
 		return ErrAlreadyExecuted
 	}
-	h := g.handlers[st.p.Action]
+	h, ok := g.handler(rec.Proposal.Action)
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrUnknownAction, rec.Proposal.Action)
+	}
 	if h.Approvers == nil || !h.Approvers(approver) {
 		return ErrNotAllowed
 	}
-	st.rejected = true
-	return nil
+	return g.store.Reject(ctx, id, approver, g.now())
 }
