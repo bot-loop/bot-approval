@@ -13,7 +13,8 @@ const (
 	EventProposed EventKind = "proposed" // Propose 성공
 	EventApproval EventKind = "approval" // 승인이 기록됨. 수가 모자라거나 실행 직전
 	EventExecuted EventKind = "executed" // 선점 뒤 Check·Run 성공
-	EventFailed   EventKind = "failed"   // 선점 뒤 Check 또는 Run 실패
+	EventFailed   EventKind = "failed"   // 선점 뒤 Check, Run 또는 서명 실패
+	EventSigned   EventKind = "signed"   // 선점 뒤 승인 문서 발급 성공
 	EventRejected EventKind = "rejected" // Reject 성공
 	EventRefused  EventKind = "refused"  // Approve·Reject가 게이트 검사로 거부됨
 )
@@ -33,6 +34,27 @@ type Event struct {
 // 승인·실행 결과를 바꾸면 안 되므로 구현체가 자기 방식으로 보고한다.
 type Recorder interface {
 	Record(ctx context.Context, e Event)
+}
+
+// Issuer는 승인 수가 찬 제안에 서명한 승인 문서를 만든다. rec은 선점 직후의 제안 상태다.
+// 구현은 거절·만료·실행됨 제안과 승인 수가 모자란 제안을 거부해야 한다.
+type Issuer interface {
+	Issue(rec Record, now time.Time) ([]byte, error)
+}
+
+// WithIssuer는 게이트에 발급기를 단다. 발급기가 있으면 승인 수가 찬 제안에서 핸들러의 Run을 부르지 않고
+// 서명한 승인 문서를 `Result.Envelope`로 돌려준다. 실행 직전 인자 검사(Check)는 서명 전에 그대로 한다.
+func (g *Gate) WithIssuer(i Issuer) *Gate {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.issuer = i
+	return g
+}
+
+func (g *Gate) getIssuer() Issuer {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.issuer
 }
 
 // WithRecorder는 게이트에 기록기를 단다. 기록기가 있으면 Propose가 TraceParent 없는 제안을 거부한다.

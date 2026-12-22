@@ -121,7 +121,7 @@ func toRun(e approval.Event, version string) record.Run {
 		attrs[record.Trigger] = "bot"
 	case approval.EventApproval:
 		attrs[record.ApprovedBy] = e.Actor
-	case approval.EventExecuted:
+	case approval.EventExecuted, approval.EventSigned:
 		attrs[record.ApprovalStatus] = "approved"
 		attrs[record.ApprovedBy] = e.Actor
 	case approval.EventFailed:
@@ -129,8 +129,11 @@ func toRun(e approval.Event, version string) record.Run {
 		attrs[record.ApprovalStatus] = "approved"
 		attrs[record.ApprovedBy] = e.Actor
 		attrs[record.Category] = "run_failed"
-		if errors.Is(e.Err, approval.ErrInvalidArguments) {
+		switch {
+		case errors.Is(e.Err, approval.ErrInvalidArguments):
 			attrs[record.Category] = "invalid_arguments"
+		case errors.Is(e.Err, approval.ErrSignFailed):
+			attrs[record.Category] = "sign_failed"
 		}
 	case approval.EventRejected:
 		attrs[record.ApprovalStatus] = "rejected"
