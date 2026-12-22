@@ -16,10 +16,18 @@
 
 ## 아직 없는 것
 
-- 제안 상태를 DB에 두는 SQLite 구현(#6). 지금은 메모리 저장소만 있다.
 - Slack·메신저 콜백 서명 검증, 3초 응답, `event_id` 중복 제거.
 - 실제 핸들러(IP 차단 목록 갱신과 readback 확인, 배포 승인, 이슈 생성).
 - 실행 결과를 `bot-record` 형식으로 남기는 부분.
+
+## 저장소
+
+제안 상태는 `approval.Store`에 두고, 메모리(`approval.NewMemStore`)와 SQLite(`approval/sqlitestore`) 구현이 있다. SQLite는 재시작해도 선점한 제안을 다시 실행하지 않는다.
+
+```go
+store, err := sqlitestore.Open("/var/lib/bot-approval/approval.db")
+gate := approval.New(store, nil)
+```
 
 ## 검증
 
