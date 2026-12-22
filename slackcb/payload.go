@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+
+	"github.com/bot-loop/bot-approval/card"
 )
 
 // Decision은 버튼이 뜻하는 결정이다.
@@ -15,15 +17,14 @@ const (
 )
 
 const (
-	ActionApprove = "approval.approve"
-	ActionReject  = "approval.reject"
-
-	maxProposalIDLen = 128
+	ActionApprove = card.ActionApprove
+	ActionReject  = card.ActionReject
 )
 
 // Click은 검증을 통과한 버튼 클릭 하나다.
 type Click struct {
 	ProposalID string
+	CardSHA256 string // 누른 카드의 해시
 	Decision   Decision
 	TeamID     string // 조직 설치로 team이 null이면 user.team_id
 	UserID     string
@@ -81,8 +82,9 @@ func ParseBlockAction(body []byte) (Click, error) {
 	default:
 		return Click{}, badPayload("모르는 action_id")
 	}
-	if len(a.Value) == 0 || len(a.Value) > maxProposalIDLen {
-		return Click{}, badPayload("value 길이 오류")
+	cardSHA256, proposalID, err := card.ParseButtonValue(a.Value)
+	if err != nil {
+		return Click{}, badPayload("value 형식 오류")
 	}
 	if p.User.ID == "" || a.ActionTS == "" || p.APIAppID == "" {
 		return Click{}, badPayload("user.id, action_ts, api_app_id 중 빈 값")
@@ -95,7 +97,8 @@ func ParseBlockAction(body []byte) (Click, error) {
 		return Click{}, badPayload("팀 ID 없음")
 	}
 	return Click{
-		ProposalID: a.Value,
+		ProposalID: proposalID,
+		CardSHA256: cardSHA256,
 		Decision:   d,
 		TeamID:     team,
 		UserID:     p.User.ID,

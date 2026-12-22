@@ -82,7 +82,7 @@ func (g *Gate) emit(ctx context.Context, e Event) {
 func refusal(err error) bool {
 	for _, target := range []error{
 		ErrNotAllowed, ErrSelfApproval, ErrSHAMismatch, ErrExpired,
-		ErrDuplicateClick, ErrAlreadyExecuted, ErrRejected, ErrUnknownAction,
+		ErrDuplicateClick, ErrAlreadyExecuted, ErrRejected, ErrUnknownAction, ErrCardMismatch,
 	} {
 		if errors.Is(err, target) {
 			return true

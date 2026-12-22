@@ -28,7 +28,7 @@ func Open(ctx context.Context, connString string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := pool.Exec(ctx, "SELECT FROM approval_proposals, approval_approvers LIMIT 0"); err != nil {
+	if _, err := pool.Exec(ctx, "SELECT p.card_sha256 FROM approval_proposals p, approval_approvers LIMIT 0"); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("제안 표를 읽을 수 없음(연결과 migrations 적용 확인): %w", err)
 	}
@@ -58,10 +58,10 @@ func lock(ctx context.Context, tx pgx.Tx, id string) (required int, claimed, rej
 
 func (s *Store) Create(ctx context.Context, p approval.Proposal) error {
 	tag, err := s.pool.Exec(ctx, `INSERT INTO approval_proposals
-(id, action, target, reason, requested_by, bound_sha, expires_at, required, trace_parent, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO NOTHING`,
+(id, action, target, reason, requested_by, bound_sha, expires_at, required, trace_parent, created_at, card_sha256)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING`,
 		p.ID, p.Action, p.Target, p.Reason, p.RequestedBy, p.BoundSHA,
-		p.ExpiresAt.UnixNano(), p.Required, p.TraceParent, time.Now().UnixNano())
+		p.ExpiresAt.UnixNano(), p.Required, p.TraceParent, time.Now().UnixNano(), p.CardSHA256)
 	if err != nil {
 		return err
 	}
@@ -77,11 +77,11 @@ func (s *Store) Get(ctx context.Context, id string) (approval.Record, error) {
 	var expires int64
 	p := &rec.Proposal
 	err := s.pool.QueryRow(ctx, `SELECT id, action, target, reason, requested_by, bound_sha,
-expires_at, required, trace_parent, rejected_by, rejected_at <> 0, claimed_at <> 0, finished_at <> 0, run_err,
+expires_at, required, trace_parent, rejected_by, rejected_at <> 0, claimed_at <> 0, finished_at <> 0, run_err, card_sha256,
 ARRAY(SELECT approver FROM approval_approvers WHERE proposal_id = p.id ORDER BY seq)
 FROM approval_proposals p WHERE id=$1`, id).Scan(&p.ID, &p.Action, &p.Target, &p.Reason, &p.RequestedBy, &p.BoundSHA,
 		&expires, &p.Required, &p.TraceParent, &rec.RejectedBy, &rec.Rejected, &rec.Claimed, &rec.Finished, &rec.RunErr,
-		&rec.Approvers)
+		&p.CardSHA256, &rec.Approvers)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return approval.Record{}, approval.ErrUnknownProposal
 	}

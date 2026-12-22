@@ -45,7 +45,7 @@ func (w *Worker) approve(ctx context.Context, j Job) (approval.Result, error) {
 			return approval.Result{}, fmt.Errorf("커밋 다시 읽기 실패: %w", err)
 		}
 	}
-	return w.Gate.Approve(ctx, j.Click.ProposalID, j.Approver, sha)
+	return w.Gate.ApproveCard(ctx, j.Click.ProposalID, j.Approver, sha, j.Click.CardSHA256)
 }
 
 // Loop는 ctx가 끝나거나 jobs가 닫힐 때까지 작업을 처리한다.

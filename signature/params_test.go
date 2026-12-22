@@ -1,7 +1,7 @@
 package signature
 
 import (
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -20,7 +20,7 @@ func TestParams_KeepsDefinitionOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(back.Params, p.Params) {
+	if !reflect.DeepEqual(back.Params, p.Params) {
 		t.Fatalf("왕복 결과 %+v", back.Params)
 	}
 }

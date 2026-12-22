@@ -67,16 +67,19 @@ type Config struct {
 	Random io.Reader
 	// Action은 Issue·IssuePolicy가 문서에 넣을 인자를 읽는 곳이다. nil이면 두 함수가 ErrNoActionDetail을 낸다.
 	Action ActionSource
+	// Actions는 카드를 만드는 액션 유형 정의다. 비어 있으면 카드를 만들지 못해 발급도 실패한다.
+	Actions ActionDefs
 }
 
 // Signer는 서명 키를 쥐고 승인 문서를 만든다. 키 값은 출력·오류에 나오지 않는다.
 type Signer struct {
-	keyID  string
-	pub    ed25519.PublicKey
-	sign   func(msg []byte) []byte // 비밀 키는 이 클로저 안에만 있어 구조체 복사·출력으로 새지 않는다
-	maxTTL int64
-	random io.Reader
-	action ActionSource
+	keyID   string
+	pub     ed25519.PublicKey
+	sign    func(msg []byte) []byte // 비밀 키는 이 클로저 안에만 있어 구조체 복사·출력으로 새지 않는다
+	maxTTL  int64
+	random  io.Reader
+	action  ActionSource
+	actions ActionDefs
 }
 
 // New는 서명자를 만든다.
@@ -96,12 +99,13 @@ func New(cfg Config) (*Signer, error) {
 	}
 	key := ed25519.NewKeyFromSeed(cfg.Seed)
 	return &Signer{
-		keyID:  cfg.KeyID,
-		pub:    key.Public().(ed25519.PublicKey),
-		sign:   func(msg []byte) []byte { return ed25519.Sign(key, msg) },
-		maxTTL: int64(cfg.MaxTTL / time.Second),
-		random: random,
-		action: cfg.Action,
+		keyID:   cfg.KeyID,
+		pub:     key.Public().(ed25519.PublicKey),
+		sign:    func(msg []byte) []byte { return ed25519.Sign(key, msg) },
+		maxTTL:  int64(cfg.MaxTTL / time.Second),
+		random:  random,
+		action:  cfg.Action,
+		actions: cfg.Actions,
 	}, nil
 }
 
@@ -172,6 +176,42 @@ func signable(rec approval.Record, now time.Time) error {
 	return nil
 }
 
+// Card는 제안의 승인 카드를 만든다. 해시를 Proposal.CardSHA256에 넣어 게이트에 제안한다.
+// 인자를 못 얻으면 ErrNoActionDetail, 정의가 없으면 ErrActionDef다.
+func (s *Signer) Card(p approval.Proposal) (Card, error) {
+	d, err := s.detail(approval.Record{Proposal: p})
+	if err != nil {
+		return Card{}, err
+	}
+	return s.card(p, d)
+}
+
+func (s *Signer) card(p approval.Proposal, d ActionDetail) (Card, error) {
+	def, ok := s.actions.Get(p.Action, d.TypeVersion)
+	if !ok {
+		return Card{}, fmt.Errorf("%w: %q 버전 %q의 정의 없음", ErrActionDef, p.Action, d.TypeVersion)
+	}
+	return NewCard(def, CardInput{
+		Target: p.Target, BoundSHA: p.BoundSHA, Reason: p.Reason, Params: d.Params, Attachments: d.Attachments,
+	})
+}
+
+// matchCard는 서명하려는 값으로 다시 만든 카드가 승인자에게 보여 준 카드와 같은지 본다.
+func (s *Signer) matchCard(p approval.Proposal, d ActionDetail) error {
+	c, err := s.card(p, d)
+	if err != nil {
+		return err
+	}
+	sum, err := c.SHA256()
+	if err != nil {
+		return err
+	}
+	if sum != p.CardSHA256 {
+		return approval.ErrCardMismatch
+	}
+	return nil
+}
+
 // Issue는 approval.Issuer 구현이다. 사람 승인 수가 찬 제안에만 서명한다.
 // 거절됨·이미 실행됨(결과 기록까지 끝남)·만료·승인 수 부족이면 서명하지 않는다.
 func (s *Signer) Issue(rec approval.Record, now time.Time) ([]byte, error) {
@@ -189,6 +229,9 @@ func (s *Signer) Issue(rec approval.Record, now time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.matchCard(rec.Proposal, detail); err != nil {
+		return nil, err
+	}
 	return s.issue(rec.Proposal, rec.Approvers, detail, now)
 }
 
@@ -203,6 +246,9 @@ func (s *Signer) IssuePolicy(rec approval.Record, now time.Time) ([]byte, error)
 	}
 	detail, err := s.detail(rec)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.matchCard(rec.Proposal, detail); err != nil {
 		return nil, err
 	}
 	approvers := []string{PolicyApprover(rec.Proposal.Action, detail.TypeVersion)}
@@ -240,5 +286,7 @@ func (s *Signer) issue(p approval.Proposal, approvers []string, d ActionDetail, 
 		ActionTypeVersion: d.TypeVersion,
 		Params:            d.Params,
 		Attachments:       d.Attachments,
+		CardTemplate:      CardTemplate,
+		CardSHA256:        p.CardSHA256,
 	})
 }

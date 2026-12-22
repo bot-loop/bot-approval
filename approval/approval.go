@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"sync"
 	"time"
 )
@@ -34,6 +35,7 @@ var (
 
 	ErrDuplicateProposal = errors.New("같은 ID의 제안이 이미 있음")
 	ErrInvalidProposal   = errors.New("제안 형식 오류")
+	ErrCardMismatch      = errors.New("승인한 카드와 제안의 카드가 다름")
 )
 
 // Proposal은 봇이 낸 변경 제안이다.
@@ -48,6 +50,8 @@ type Proposal struct {
 	Required    int // 필요한 서로 다른 승인자 수. 0이면 1
 	// TraceParent는 제안을 만든 봇 실행의 W3C traceparent다. 기록기가 승인 경과를 같은 trace에 붙일 때 쓴다.
 	TraceParent string
+	// CardSHA256은 승인자에게 보여 준 카드의 해시(소문자 16진 64자)다. 게이트는 내용을 모르고 비교만 한다.
+	CardSHA256 string
 }
 
 // Handler는 등록된 행동 하나다. Check는 실행 직전 인자 검사, Run은 실제 변경이다.
@@ -58,6 +62,8 @@ type Handler struct {
 	// MinApprovals는 이 행동에 필요한 최소 승인자 수다. 제안의 Required가 더 작으면 이 값으로 올린다.
 	MinApprovals int
 }
+
+var cardHashRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Gate는 핸들러를 들고, 제안 상태는 Store에 맡긴다.
 type Gate struct {
@@ -114,6 +120,9 @@ func (g *Gate) Propose(ctx context.Context, p Proposal) error {
 	if p.TraceParent == "" && g.getRecorder() != nil {
 		return fmt.Errorf("%w: TraceParent 없음", ErrInvalidProposal)
 	}
+	if g.getIssuer() != nil && !cardHashRE.MatchString(p.CardSHA256) {
+		return fmt.Errorf("%w: CardSHA256 없음", ErrInvalidProposal)
+	}
 	p.Required = max(p.Required, h.MinApprovals, 1)
 	if err := g.store.Create(ctx, p); err != nil {
 		return err
@@ -132,12 +141,18 @@ type Result struct {
 	Required  int
 }
 
-// Approve는 승인 버튼 콜백이다. currentSHA는 콜백 시점에 다시 읽은 대상 커밋이다.
+// Approve는 카드가 없는 제안의 승인이다. 카드가 있는 제안이면 ErrCardMismatch다.
+func (g *Gate) Approve(ctx context.Context, id, approver, currentSHA string) (Result, error) {
+	return g.ApproveCard(ctx, id, approver, currentSHA, "")
+}
+
+// ApproveCard는 카드의 승인 버튼 콜백이다. currentSHA는 콜백 시점에 다시 읽은 대상 커밋,
+// cardSHA256은 누른 카드의 해시다.
 // 승인 수가 채워지면 그 자리에서 한 번 실행한다.
 //
-// 만료·SHA·요청자는 제안이 만들어진 뒤 바뀌지 않아 저장소 밖에서 본다.
+// 만료·SHA·카드 해시·요청자는 제안이 만들어진 뒤 바뀌지 않아 저장소 밖에서 본다.
 // 선점·거절·중복 클릭은 바뀌는 값이라 AddApproval에서 저장소가 다시 본다.
-func (g *Gate) Approve(ctx context.Context, id, approver, currentSHA string) (Result, error) {
+func (g *Gate) ApproveCard(ctx context.Context, id, approver, currentSHA, cardSHA256 string) (Result, error) {
 	rec, err := g.store.Get(ctx, id)
 	if err != nil {
 		return Result{}, err
@@ -157,6 +172,8 @@ func (g *Gate) Approve(ctx context.Context, id, approver, currentSHA string) (Re
 		return refuse(ErrExpired)
 	case p.BoundSHA != "" && p.BoundSHA != currentSHA:
 		return refuse(fmt.Errorf("%w: 승인 대상 %s, 지금 %s", ErrSHAMismatch, p.BoundSHA, currentSHA))
+	case p.CardSHA256 != cardSHA256:
+		return refuse(ErrCardMismatch)
 	case approver == p.RequestedBy:
 		return refuse(ErrSelfApproval)
 	}

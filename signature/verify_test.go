@@ -18,6 +18,7 @@ func testVerifier(t *testing.T, mutate ...func(*VerifierConfig)) *Verifier {
 	cfg := VerifierConfig{
 		Keys:         map[string]string{testKeyID: base64.RawURLEncoding.EncodeToString(mustHex(t, testPubHex))},
 		MinApprovers: 1, MaxTTL: 24 * time.Hour, ClockSkew: time.Minute,
+		Actions: vectorDefs(t),
 	}
 	for _, m := range mutate {
 		m(&cfg)
@@ -151,7 +152,7 @@ func TestVerify_RejectsMissingAndNullField(t *testing.T) {
 		})
 	}
 	payload := mutations(t, basePayload(t, "정상 1명"))
-	if len(payload) != 2*13 {
+	if len(payload) != 2*15 {
 		t.Fatalf("payload 필드 %d개", len(payload)/2)
 	}
 	for name, bad := range payload {
@@ -162,9 +163,10 @@ func TestVerify_RejectsMissingAndNullField(t *testing.T) {
 	}
 	b := basePayload(t, "정책 승인과 첨부")
 	start := strings.Index(b, `"attachments":[`) + len(`"attachments":[`)
-	element := b[start : len(b)-len("]}")]
+	end := start + strings.Index(b[start:], "]")
+	element := b[start:end]
 	for name, bad := range mutations(t, element) {
-		check("attachment "+name, signRaw(t, b[:start]+bad+"]}"), codeMalformedPayload)
+		check("attachment "+name, signRaw(t, b[:start]+bad+b[end:]), codeMalformedPayload)
 	}
 	a := basePayload(t, "정상 1명")
 	check("attachments 원소 null", signRaw(t, strings.Replace(a, `"attachments":[]`, `"attachments":[null]`, 1)), codeMalformedPayload)

@@ -1,6 +1,6 @@
 # 승인 문서 v2
 
-`signature` 패키지가 발급하고 검증하는 형식이다. `bot-guard` 검증기와 같다. 설계와 이유는 [design/tasks/ba-v2.md](design/tasks/ba-v2.md).
+`signature` 패키지가 발급하고 검증하는 형식이다. `bot-guard` 검증기와 같다. 설계와 이유는 [design/tasks/ba-v2.md](design/tasks/ba-v2.md), [design/tasks/ba-v2x.md](design/tasks/ba-v2x.md).
 
 ## 형식
 
@@ -17,7 +17,7 @@
 
 ### payload
 
-발급기는 아래 순서로 필드를 쓴다. 검증기는 필드 순서를 보지 않는다. 13개 모두 필수다.
+발급기는 아래 순서로 필드를 쓴다. 검증기는 필드 순서를 보지 않는다. 15개 모두 필수다.
 
 | 순서 | 필드 | 타입 | 규칙 | 위반 때 `reason` |
 |---|---|---|---|---|
@@ -34,6 +34,8 @@
 | 11 | `action_type_version` | 문자열 | 소문자 16진 16자 | `format` |
 | 12 | `params` | 객체 | 아래 「params」 | `count`, `name`, `duplicate`, `length`, `int_range` |
 | 13 | `attachments` | 객체 배열 | 아래 「attachments」 | `count`, `name`, `duplicate`, `sha256`, `size` |
+| 14 | `card_template` | 정수 | 1 | `unsupported` |
+| 15 | `card_sha256` | 문자열 | 소문자 16진 64자. 승인자에게 보여 준 카드의 해시 | `format` |
 
 - 길이는 UTF-8 바이트 수다. UTF-8이 아닌 문자열은 발급하지 않고 검증에서도 거부한다
 - 필드 검사는 표 순서대로 하고 첫 위반을 돌려준다. `policy` 검사는 `action_type_version` 형식을 확인한 뒤라 맨 끝에 한다
@@ -45,7 +47,8 @@
 | 개수 | 0~32. 없으면 `{}` |
 | 이름 | `^[a-z][a-z0-9_]{0,63}$`, 중복 없음 |
 | 키 순서 | 액션 유형 정의의 `parameters` 순서. 이름순 정렬을 하지 않는다 |
-| 값 타입 | 문자열 또는 정수 둘뿐. 소수, 지수 표기, 불리언, `null`, 배열, 객체는 `malformed_payload` |
+| 값 타입 | 문자열, 정수, 문자열 배열. 소수, 지수 표기, 불리언, `null`, 객체는 `malformed_payload` |
+| 문자열 배열 | 1~32개, 각 1~1024바이트이고 제어 문자 없음, 서로 다름. 순서가 뜻을 가짐. 문자열이 아닌 요소는 `malformed_payload`, 그 밖은 `list_count`, `list_item`, `list_duplicate` |
 | 정수 표기 | 10진 정수. `-0`, `1.0`, `1e3`은 `malformed_payload`. int64 밖도 `malformed_payload` |
 | 정수 범위 | -9007199254740991 ~ 9007199254740991. int64 안에서 벗어나면 `invalid_field`(`int_range`) |
 | 문자열 | 0~8192바이트. 줄바꿈과 제어 문자를 허용한다(`markdown` 파라미터) |
@@ -53,7 +56,7 @@
 
 - 정수 범위는 RFC 8259 6절이 구현 사이에 값이 정확히 같다고 적은 범위다(https://www.rfc-editor.org/rfc/rfc8259#section-6)
 - `duration`은 초 단위 정수, `attachment`는 `attachments[].name`과 같은 문자열, 나머지 정의 타입은 `int`만 정수이고 모두 문자열로 싣는다
-- 배열 파라미터를 담을 자리가 없다. `create_issue`의 `labels`와 `mute_alert`의 `matchers`는 액션 정의 작업에서 배열을 v2 값으로 더할지 정의에서 뺄지 정한다. 더하면 `bot-guard` 계약, 벡터, 이 문서를 함께 고친다
+- 문자열 배열은 `create_issue`의 `labels`, `mute_alert`의 `matchers` 같은 목록에 쓴다. 정수 배열과 중첩 배열은 받지 않는다. 값이 없으면 빈 배열 대신 키를 뺀다
 - 문자열 8192바이트는 `post_review_comment`의 `summary` 상한 8KiB에 맞춘 값이다
 
 ### attachments
@@ -77,12 +80,32 @@
 - 허용 액션은 코드 상수다. 설정으로 늘리지 않는다
 - `MinApprovers`가 1이면 정책 승인 하나로 승인자 수 검사를 통과한다. 사람 승인이 필요한 액션을 실행하는 쪽은 `policy:` 승인자가 있는 문서를 따로 거부한다. `bot-guard`는 허용 목록 단계(`bot-guard#4`)에서 거부한다
 
+## 승인 카드
+
+정규 표현의 원본은 `bot-guard` `docs/design/tasks/bg-v2x.md` 「카드 정규 표현」, 화면은 [design/tasks/ba-v2x.md](design/tasks/ba-v2x.md) 「카드 화면」이다.
+
+- 해시: SHA-256(`"bot-loop/approval-card\0"` + 정규 표현), 소문자 16진 64자
+- `action` 영역은 정의와 서명되는 값에서 만든다. 봇이 쓴 `reason`은 `untrusted`에만 들어간다
+- 정의(`ActionDefs`)에 없는 파라미터나 겹치는 파라미터가 있으면 카드를 만들지 않는다(`ErrCard`)
+
+```go
+c, err := signer.Card(proposal) // 정의가 없으면 ErrActionDef, 인자를 못 얻으면 ErrNoActionDetail
+msg, err := card.New(c, card.View{ProposalID: proposal.ID, RequestedBy: proposal.RequestedBy, Required: 2, ExpiresAt: proposal.ExpiresAt})
+proposal.CardSHA256, err = c.SHA256()
+err = gate.Propose(ctx, proposal) // 그 뒤 msg를 보냄. 전송은 아직 없음
+```
+
+- 각 오류를 확인한다. 카드나 메시지를 못 만들면 제안을 접수하지 않는다
+- `View.Required`는 호출자가 넣는다. 게이트가 핸들러의 `MinApprovals`로 올린 값과 같게 넣는다
+- 클릭은 `Gate.ApproveCard`에 버튼의 해시를 넘긴다. 저장한 해시와 다르면 `approval.ErrCardMismatch`
+
 ## 발급
 
 ```go
 signer, err := signature.New(signature.Config{
 	KeyID: "bot-approval-2027-01", Seed: seed, MaxTTL: 24 * time.Hour,
-	Action: func(rec approval.Record) (signature.ActionDetail, error) {
+	Actions: defs, // signature.NewActionDefs로 만든 정의
+	Action:  func(rec approval.Record) (signature.ActionDetail, error) {
 		return signature.ActionDetail{
 			TypeVersion: "0123456789abcdef",
 			Params: signature.Params{
@@ -96,6 +119,7 @@ envelope, err := signer.Issue(rec, time.Now())       // 사람 승인. approval.
 envelope, err = signer.IssuePolicy(rec, time.Now())  // 정책 승인. 호출 시점은 게이트가 정한다
 ```
 
+- 서명 전에 그 시점의 정의와 인자로 카드를 다시 만들어 제안의 `CardSHA256`과 비교한다. 다르거나 비어 있으면 `approval.ErrCardMismatch`이고 서명하지 않는다
 - `ActionSource`는 제안 뒤에 바뀐 값을 돌려주지 않는다. context가 없으므로 네트워크를 쓰면 자체 타임아웃을 둔다
 
 | 오류 | 조건 |
@@ -104,6 +128,9 @@ envelope, err = signer.IssuePolicy(rec, time.Now())  // 정책 승인. 호출 �
 | `ErrInvalidPayload` | 필드 규칙 위반. 문구에 필드와 `reason` 코드 |
 | `ErrEnvelopeTooLarge` | 봉투 16384바이트 초과. 큰 값은 첨부로 옮겨 새 제안을 만든다 |
 | `ErrNoActionDetail` | `Config.Action`이 nil이거나 오류 |
+| `ErrActionDef` | 정의 규칙 위반, 또는 `(action, version)`의 정의가 없음 |
+| `ErrCard` | 정의에 없거나 겹치는 파라미터 |
+| `approval.ErrCardMismatch` | 다시 만든 카드의 해시가 승인자가 본 카드와 다름 |
 
 - 각 필드가 상한 안이어도 봉투는 넘칠 수 있다(`reason` 4096바이트와 8192바이트 파라미터 하나). 게이트에서는 승인을 다 받은 뒤 `approval.ErrSignFailed`로 끝난다
 
@@ -113,6 +140,7 @@ envelope, err = signer.IssuePolicy(rec, time.Now())  // 정책 승인. 호출 �
 verifier, err := signature.NewVerifier(signature.VerifierConfig{
 	Keys:         map[string]string{"bot-approval-2027-01": publicKey},
 	MinApprovers: 1, MaxTTL: 24 * time.Hour, ClockSkew: time.Minute,
+	Actions: defs, // 발급 쪽에서 받지 않고 따로 고정한 정의. 비어 있으면 모든 문서를 거부
 })
 verified, err := verifier.Verify(envelope, time.Now())
 var verr *signature.VerifyError
@@ -137,6 +165,8 @@ if errors.As(err, &verr) {
 | 10 | `not_yet_valid` | `approved_at > now + ClockSkew` |
 | 11 | `expired` | `now >= expires_at` |
 | 12 | `too_few_approvers` | 승인자 수가 `MinApprovers` 미만 |
+| 13 | `unknown_action_type` | `(action, action_type_version)`의 정의가 없음 |
+| 14 | `card_mismatch` | 다시 만든 카드의 해시가 `card_sha256`과 다름 |
 
 - 7번을 통과하기 전에는 payload를 해석하지 않는다
 - 실패하면 `Verified` 영값과 `*VerifyError`를 돌려준다. 호출자는 코드와 관계없이 실행하지 않는다

@@ -15,7 +15,7 @@ import (
 	"github.com/bot-loop/bot-approval/approval"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 const schema = `
 CREATE TABLE IF NOT EXISTS proposals (
@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS proposals (
     rejected_at   INTEGER NOT NULL DEFAULT 0,
     claimed_at    INTEGER NOT NULL DEFAULT 0,
     finished_at   INTEGER NOT NULL DEFAULT 0,
-    run_err       TEXT    NOT NULL DEFAULT ''
+    run_err       TEXT    NOT NULL DEFAULT '',
+    card_sha256   TEXT    NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS approvals (
     proposal_id TEXT    NOT NULL REFERENCES proposals(id),
@@ -42,7 +43,13 @@ CREATE TABLE IF NOT EXISTS approvals (
     seq         INTEGER NOT NULL,
     PRIMARY KEY (proposal_id, approver)
 );
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
+`
+
+// upgradeV1은 판 1 파일에 카드 해시 열을 더한다. 그 전에 만든 제안은 해시가 비어 있어 서명되지 않는다.
+const upgradeV1 = `
+ALTER TABLE proposals ADD COLUMN card_sha256 TEXT NOT NULL DEFAULT '';
+PRAGMA user_version = 2;
 `
 
 // Store는 SQLite 파일에 제안 상태를 둔다.
@@ -85,6 +92,10 @@ func (s *Store) prepare(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, schema); err != nil {
 			return err
 		}
+	case 1:
+		if _, err := tx.ExecContext(ctx, upgradeV1); err != nil {
+			return err
+		}
 	case schemaVersion:
 	default:
 		return fmt.Errorf("모르는 스키마 판 %d", v)
@@ -123,10 +134,10 @@ func (s *Store) Create(ctx context.Context, p approval.Proposal) error {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO proposals
-(id, action, target, reason, requested_by, bound_sha, expires_at, required, trace_parent, created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?)`,
+(id, action, target, reason, requested_by, bound_sha, expires_at, required, trace_parent, created_at, card_sha256)
+VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 			p.ID, p.Action, p.Target, p.Reason, p.RequestedBy, p.BoundSHA,
-			p.ExpiresAt.UnixNano(), p.Required, p.TraceParent, time.Now().UnixNano())
+			p.ExpiresAt.UnixNano(), p.Required, p.TraceParent, time.Now().UnixNano(), p.CardSHA256)
 		return err
 	})
 }
@@ -137,9 +148,9 @@ func (s *Store) Get(ctx context.Context, id string) (approval.Record, error) {
 		var expires, rejectedAt, claimedAt, finishedAt int64
 		p := &rec.Proposal
 		err := tx.QueryRowContext(ctx, `SELECT id, action, target, reason, requested_by, bound_sha,
-expires_at, required, trace_parent, rejected_by, rejected_at, claimed_at, finished_at, run_err
+expires_at, required, trace_parent, rejected_by, rejected_at, claimed_at, finished_at, run_err, card_sha256
 FROM proposals WHERE id=?`, id).Scan(&p.ID, &p.Action, &p.Target, &p.Reason, &p.RequestedBy, &p.BoundSHA,
-			&expires, &p.Required, &p.TraceParent, &rec.RejectedBy, &rejectedAt, &claimedAt, &finishedAt, &rec.RunErr)
+			&expires, &p.Required, &p.TraceParent, &rec.RejectedBy, &rejectedAt, &claimedAt, &finishedAt, &rec.RunErr, &p.CardSHA256)
 		if errors.Is(err, sql.ErrNoRows) {
 			return approval.ErrUnknownProposal
 		}

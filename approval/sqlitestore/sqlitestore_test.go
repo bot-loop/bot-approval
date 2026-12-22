@@ -189,7 +189,7 @@ func TestSchema(t *testing.T) {
 	t.Run("새 파일", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "a.db")
 		open(t, path)
-		if v := userVersion(t, path); v != 1 {
+		if v := userVersion(t, path); v != 2 {
 			t.Fatalf("user_version %d", v)
 		}
 	})
@@ -239,6 +239,55 @@ func TestSchema(t *testing.T) {
 			t.Fatal("Required 0을 받음")
 		}
 	})
+}
+
+// v1Schema는 card_sha256 열이 생기기 전의 스키마다.
+const v1Schema = `
+CREATE TABLE proposals (
+    id TEXT PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL, reason TEXT NOT NULL,
+    requested_by TEXT NOT NULL, bound_sha TEXT NOT NULL, expires_at INTEGER NOT NULL,
+    required INTEGER NOT NULL CHECK (required >= 1), trace_parent TEXT NOT NULL, created_at INTEGER NOT NULL,
+    rejected_by TEXT NOT NULL DEFAULT '', rejected_at INTEGER NOT NULL DEFAULT 0,
+    claimed_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0, run_err TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE approvals (
+    proposal_id TEXT NOT NULL REFERENCES proposals(id), approver TEXT NOT NULL,
+    approved_at INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (proposal_id, approver)
+);
+INSERT INTO proposals (id, action, target, reason, requested_by, bound_sha, expires_at, required, trace_parent, created_at)
+VALUES ('old', 'block_ip', '203.0.113.10', 'rate', 'dev', 'abc', 1, 2, '', 1);
+INSERT INTO approvals VALUES ('old', 'lead-a', 1, 1);
+PRAGMA user_version = 1;
+`
+
+func TestOpen_UpgradesVersion1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(v1Schema); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := open(t, path)
+	rec, err := s.Get(ctx, "old")
+	if err != nil || rec.Proposal.CardSHA256 != "" || len(rec.Approvers) != 1 {
+		t.Fatalf("기존 제안: %+v %v", rec, err)
+	}
+	if v := userVersion(t, path); v != 2 {
+		t.Fatalf("user_version %d", v)
+	}
+	p := prop("p1", 1)
+	p.CardSHA256 = strings.Repeat("ab", 32)
+	if err := s.Create(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := open(t, path).Get(ctx, "p1"); err != nil || got.Proposal.CardSHA256 != p.CardSHA256 {
+		t.Fatalf("%+v %v", got, err)
+	}
 }
 
 func TestTimeRoundTrip(t *testing.T) {

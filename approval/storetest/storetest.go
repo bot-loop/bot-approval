@@ -4,6 +4,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ func proposal(id string, required int) approval.Proposal {
 		ID: id, Action: "block_ip", Target: "203.0.113.10", Reason: "rate",
 		RequestedBy: "dev", BoundSHA: "abc", ExpiresAt: at.Add(time.Hour),
 		Required: required, TraceParent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+		CardSHA256: strings.Repeat("ab", 32),
 	}
 }
 
