@@ -33,7 +33,6 @@
 - Slack Events API(`event_id`), 카드 생성·전송, 결과 알림(`Worker.Report` 훅만 있음)
 - 승인 문서 ed25519 서명 발급과 공개 키 배포(검증은 실행기가 한다)
 - 실제 차단 장치 연동, 만료 지난 항목 청소와 해제, 배포 승인·이슈 생성 실행: `bot-guard` 실행기 담당
-- 실행 결과를 `bot-record` 형식으로 남기는 부분
 
 ## 저장소
 
@@ -91,6 +90,40 @@ gate.Register("block_ip", h)
 - 프로세스 메모리에만 키를 둔다. 재시작하면 키가 사라진다
 - 같은 클릭이 다시 와도 게이트가 `ErrDuplicateClick`·`ErrAlreadyExecuted`로 막는다
 - 이 경로에는 변경 실행 권한이 없다. 실행은 게이트의 핸들러만 한다
+
+## 실행 기록
+
+`botrecord.New`가 만든 기록기를 `Gate.WithRecorder`로 달면 사건마다 `bot-record`의 `record.Run`을 OTel span으로 남긴다.
+
+- 모든 span은 제안을 만든 봇 실행의 trace(`Proposal.TraceParent`) 아래에 붙어 승인 한 건의 경과가 trace 하나로 보인다
+- 기록기가 있으면 `Propose`가 `TraceParent` 없는 제안을 거부한다. 기록기가 없으면 기존대로 받는다
+- 기록 실패는 승인·실행 결과를 바꾸지 않는다. `Config.Errors` 콜백으로만 알린다(nil이면 `New` 오류)
+- 기록기 호출은 게이트 잠금 밖에서 한다
+- `callog` 호출 기록은 남기지 않는다. 승인 경과는 제안한 봇의 trace에 붙으므로 이 봇은 하루 대사의 봇 단위가 아니다
+- `TracerProvider`는 호출자가 만들어 넘긴다(`otelrecord.NewProvider`)
+
+| 사건(`bot.event`) | 언제 | `bot.approval_status` | 그 밖 |
+|---|---|---|---|
+| `proposed` | `Propose` 성공 | `pending` | `bot.trigger=bot` |
+| `approval` | 승인 기록(수 모자람, 실행 직전 포함) | `pending` | `bot.approved_by` |
+| `executed` | 선점 뒤 `Check`·`Run` 성공 | `approved` | `bot.approved_by` |
+| `failed` | 선점 뒤 `Check` 또는 `Run` 실패 | `approved` | `bot.execution_status=failure`, `bot.category=run_failed` 또는 `invalid_arguments` |
+| `rejected` | `Reject` 성공 | `rejected` | |
+| `refused` | 게이트 검사 거부 | 만료면 `expired`, 그 밖 `pending` | `bot.category=refused`, `bot.refusal=<코드>` |
+
+- 없는 제안에 대한 클릭은 붙일 trace가 없어 기록하지 않는다
+- 거부는 `bot.execution_status=success`다. 게이트가 정해진 대로 거부한 정상 처리이고 거부 수는 `bot.refusal`로 센다
+- 거부 코드: `self_approval`, `not_allowed`, `sha_mismatch`, `duplicate_click`, `already_executed`, `rejected`, `other`. 오류 문구에는 SHA 같은 값이 섞이므로 코드만 남긴다
+- `approval`과 `executed`·`failed`는 한 번의 클릭에서 이 순서로 두 건이 나온다
+- span 이름은 `bot.run bot-approval`이다
+
+```go
+rec, err := botrecord.New(botrecord.Config{
+	Tracer: tp.Tracer("bot-approval"), Version: version,
+	Errors: func(err error) { log.Print(err) },
+})
+gate := approval.New(store, nil).WithRecorder(rec)
+```
 
 ## 검증
 

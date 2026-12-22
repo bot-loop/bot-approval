@@ -45,7 +45,7 @@ type Proposal struct {
 	BoundSHA    string // 제안이 근거로 삼은 커밋. 없으면 빈 문자열
 	ExpiresAt   time.Time
 	Required    int // 필요한 서로 다른 승인자 수. 0이면 1
-	// TraceParent는 제안을 만든 봇 실행의 W3C traceparent다. #3에서 승인 경과 span을 같은 trace에 붙일 때 쓴다.
+	// TraceParent는 제안을 만든 봇 실행의 W3C traceparent다. 기록기가 승인 경과를 같은 trace에 붙일 때 쓴다.
 	TraceParent string
 }
 
@@ -64,6 +64,7 @@ type Gate struct {
 	handlers map[string]Handler
 	store    Store
 	now      func() time.Time
+	recorder Recorder
 }
 
 // New는 게이트를 만든다. store가 nil이면 NewMemStore, now가 nil이면 time.Now를 쓴다.
@@ -108,8 +109,16 @@ func (g *Gate) Propose(ctx context.Context, p Proposal) error {
 	if !g.now().Before(p.ExpiresAt) {
 		return ErrExpired
 	}
+	if p.TraceParent == "" && g.getRecorder() != nil {
+		return fmt.Errorf("%w: TraceParent 없음", ErrInvalidProposal)
+	}
 	p.Required = max(p.Required, h.MinApprovals, 1)
-	return g.store.Create(ctx, p)
+	if err := g.store.Create(ctx, p); err != nil {
+		return err
+	}
+	now := g.now()
+	g.emit(ctx, Event{Kind: EventProposed, Proposal: p, Actor: p.RequestedBy, Start: now, End: now})
+	return nil
 }
 
 // Result는 승인 클릭 한 번의 결과다.
@@ -131,33 +140,43 @@ func (g *Gate) Approve(ctx context.Context, id, approver, currentSHA string) (Re
 	}
 	p := rec.Proposal
 	res := Result{Approvals: len(rec.Approvers), Required: p.Required}
+	refuse := func(err error) (Result, error) {
+		g.refuse(ctx, p, approver, res.Approvals, err)
+		return res, err
+	}
 	switch {
 	case rec.Claimed:
-		return res, ErrAlreadyExecuted
+		return refuse(ErrAlreadyExecuted)
 	case rec.Rejected:
-		return res, ErrRejected
+		return refuse(ErrRejected)
 	case !g.now().Before(p.ExpiresAt):
-		return res, ErrExpired
+		return refuse(ErrExpired)
 	case p.BoundSHA != "" && p.BoundSHA != currentSHA:
-		return res, fmt.Errorf("%w: 승인 대상 %s, 지금 %s", ErrSHAMismatch, p.BoundSHA, currentSHA)
+		return refuse(fmt.Errorf("%w: 승인 대상 %s, 지금 %s", ErrSHAMismatch, p.BoundSHA, currentSHA))
 	case approver == p.RequestedBy:
-		return res, ErrSelfApproval
+		return refuse(ErrSelfApproval)
 	}
 	h, ok := g.handler(p.Action)
 	if !ok {
-		return res, fmt.Errorf("%w: %s", ErrUnknownAction, p.Action)
+		return refuse(fmt.Errorf("%w: %s", ErrUnknownAction, p.Action))
 	}
 	if h.Approvers == nil || !h.Approvers(approver) {
-		return res, ErrNotAllowed
+		return refuse(ErrNotAllowed)
 	}
 	approvals, claimed, err := g.store.AddApproval(ctx, id, approver, g.now())
 	if err != nil {
+		if refusal(err) {
+			return refuse(err)
+		}
 		return res, err
 	}
 	res.Approvals = approvals
+	at := g.now()
+	g.emit(ctx, Event{Kind: EventApproval, Proposal: p, Actor: approver, Approvals: approvals, Start: at, End: at})
 	if !claimed {
 		return res, nil
 	}
+	start := g.now()
 	var runErr error
 	if h.Check != nil {
 		if err := h.Check(ctx, p.Target); err != nil {
@@ -167,11 +186,23 @@ func (g *Gate) Approve(ctx context.Context, id, approver, currentSHA string) (Re
 	if runErr == nil {
 		runErr = h.Run(ctx, p.Target)
 	}
+	end := g.now()
 	res.Executed = runErr == nil
-	if finErr := g.store.Finish(ctx, id, runErr, g.now()); finErr != nil {
+	e := Event{Kind: EventExecuted, Proposal: p, Actor: approver, Approvals: approvals, Start: start, End: end}
+	if runErr != nil {
+		e.Kind, e.Err = EventFailed, runErr
+	}
+	g.emit(ctx, e)
+	if finErr := g.store.Finish(ctx, id, runErr, end); finErr != nil {
 		return res, errors.Join(runErr, fmt.Errorf("실행 결과 기록 실패: %w", finErr))
 	}
 	return res, runErr
+}
+
+// refuse는 게이트 검사로 거부한 클릭을 기록기에 알린다.
+func (g *Gate) refuse(ctx context.Context, p Proposal, actor string, approvals int, err error) {
+	at := g.now()
+	g.emit(ctx, Event{Kind: EventRefused, Proposal: p, Actor: actor, Approvals: approvals, Start: at, End: at, Err: err})
 }
 
 // Reject는 거절 버튼 콜백이다. 허용된 승인자만 거절할 수 있다.
@@ -180,15 +211,29 @@ func (g *Gate) Reject(ctx context.Context, id, approver string) error {
 	if err != nil {
 		return err
 	}
+	p := rec.Proposal
+	approvals := len(rec.Approvers)
 	if rec.Claimed {
+		g.refuse(ctx, p, approver, approvals, ErrAlreadyExecuted)
 		return ErrAlreadyExecuted
 	}
-	h, ok := g.handler(rec.Proposal.Action)
+	h, ok := g.handler(p.Action)
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrUnknownAction, rec.Proposal.Action)
+		err := fmt.Errorf("%w: %s", ErrUnknownAction, p.Action)
+		g.refuse(ctx, p, approver, approvals, err)
+		return err
 	}
 	if h.Approvers == nil || !h.Approvers(approver) {
+		g.refuse(ctx, p, approver, approvals, ErrNotAllowed)
 		return ErrNotAllowed
 	}
-	return g.store.Reject(ctx, id, approver, g.now())
+	at := g.now()
+	if err := g.store.Reject(ctx, id, approver, at); err != nil {
+		if refusal(err) {
+			g.refuse(ctx, p, approver, approvals, err)
+		}
+		return err
+	}
+	g.emit(ctx, Event{Kind: EventRejected, Proposal: p, Actor: approver, Approvals: approvals, Start: at, End: at})
+	return nil
 }
