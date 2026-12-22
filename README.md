@@ -26,7 +26,7 @@
 
 ## 아직 없는 것
 
-- 飞书 카드 콜백, Slack Events API(`event_id`), 카드 만들기·보내기, 결과 알림(`Worker.Report` 자리만 있음).
+- Slack Events API(`event_id`), 카드 만들기·보내기, 결과 알림(`Worker.Report` 자리만 있음).
 - 승인 문서 ed25519 서명 발급과 공개 키 배포(실행기가 검증).
 - 실제 차단 장치 연동, 만료 지난 항목 청소와 해제, 배포 승인·이슈 생성 실행은 `bot-guard` 실행기 쪽에서 한다.
 - 실행 결과를 `bot-record` 형식으로 남기는 부분.
