@@ -12,7 +12,7 @@
 ## 범위 밖
 
 - `approval.Proposal`과 저장소 스키마 변경. 액션 버전·파라미터·첨부는 `Config.Action`으로 받는다
-- 액션 유형 정의 읽기와 정의에 따른 검사: 파라미터 타입·필수 여부, `target`과 `target.param` 값 일치, 첨부 파라미터와 `attachments` 이름 일치, `duration` 표기. `Config.Action`을 채우는 쪽과 실행기가 맡는다
+- 액션 유형 정의 읽기와 정의에 따른 검사: 파라미터 타입·필수 여부, `target`과 `target.param` 값 일치, 첨부 파라미터와 `attachments` 이름 일치. `Config.Action`을 채우는 쪽과 실행기가 맡는다
 - 정책 승인을 언제 허용할지 정하는 게이트 경로(`approval/policy.go`)
 - 첨부 바이트의 전달과 보관. 문서에는 이름, SHA-256, 크기만 있다
 - nonce 1회 사용 확인. 실행기와 게시기가 맡는다
@@ -48,11 +48,11 @@
 | 9 | `nonce` | 문자열 | 소문자 16진 32자 | `format` |
 | 10 | `traceparent` | 문자열 | 빈 문자열 또는 W3C `00-<32hex>-<16hex>-<2hex>` | `format` |
 | 11 | `action_type_version` | 문자열 | 소문자 16진 16자 | `format` |
-| 12 | `params` | 객체 | 아래 「params」 | `count`, `name`, `list_count`, `length_or_control`. 발급 때만 `duplicate`, `int_range` |
-| 13 | `attachments` | 객체 배열 | 아래 「attachments」 | `count`, `name`, `duplicate`, `name_in_params`, `sha256`, `size` |
+| 12 | `params` | 객체 | 아래 「params」 | `count`, `name`, `duplicate`, `length`, `int_range` |
+| 13 | `attachments` | 객체 배열 | 아래 「attachments」 | `count`, `name`, `duplicate`, `sha256`, `size` |
 
 - 길이는 UTF-8 바이트 수다. UTF-8이 아닌 문자열은 발급하지 않고 검증에서도 거부한다
-- 필드 검사는 표 순서대로 하고 첫 위반을 돌려준다. `policy` 검사는 승인자 반복문 안에 둔다
+- 필드 검사는 표 순서대로 하고 첫 위반을 돌려준다. `policy` 검사는 `action_type_version` 형식을 확인한 뒤라 맨 끝에 한다
 
 ### params
 
@@ -60,29 +60,28 @@
 |---|---|
 | 개수 | 0~32. 없으면 `{}` |
 | 이름 | `^[a-z][a-z0-9_]{0,63}$`, 중복 없음 |
-| 키 순서 | 발급기는 액션 유형 정의의 `parameters` 순서로 쓴다. 이름순 정렬을 하지 않는다. 검증기는 순서를 보지 않는다 |
-| 값 타입 | 문자열, 정수, 문자열 배열. 불리언, `null`, 객체, 중첩 배열, 정수 배열은 `malformed_payload` |
-| 정수 | 10진 정수 -9007199254740991 ~ 9007199254740991. 범위 밖과 `-0`, `1.0`, `1e3`은 `malformed_payload` |
-| 문자열 | 0~8192바이트. 제어 문자는 `\n`, `\t`만 허용. 어기면 `length_or_control` |
-| 문자열 배열 | 0~64개. 넘으면 `list_count`. 요소마다 문자열 규칙 적용 |
+| 키 순서 | 액션 유형 정의의 `parameters` 순서. 이름순 정렬을 하지 않는다 |
+| 값 타입 | 문자열 또는 정수 둘뿐. 소수, 지수 표기, 불리언, `null`, 배열, 객체는 `malformed_payload` |
+| 정수 표기 | 10진 정수. `-0`, `1.0`, `1e3`은 `malformed_payload`. int64 밖도 `malformed_payload` |
+| 정수 범위 | -9007199254740991 ~ 9007199254740991. int64 안에서 벗어나면 `invalid_field`(`int_range`) |
+| 문자열 | 0~8192바이트. 줄바꿈과 제어 문자를 허용한다(`markdown` 파라미터) |
 | 값이 없는 선택 파라미터 | 키를 넣지 않는다 |
 
 - 정수 범위는 RFC 8259 6절이 구현 사이에 값이 정확히 같다고 적은 범위다(https://www.rfc-editor.org/rfc/rfc8259#section-6)
-- 중복 이름과 범위 밖 정수는 해석 단계에서 `malformed_payload`다. 발급기는 해석을 거치지 않으므로 `ErrInvalidPayload`(`duplicate`, `int_range`)로 막는다
-- `duration`을 문자열로 쓸지 초 단위 정수로 쓸지는 `action_type.v1` 스키마가 정한다. 이 형식은 둘 다 담는다
+- `duration`은 초 단위 정수, `attachment`는 `attachments[].name`과 같은 문자열, 나머지 정의 타입은 `int`만 정수이고 모두 문자열로 싣는다
+- 배열 파라미터를 담을 자리가 없다. `create_issue`의 `labels`와 `mute_alert`의 `matchers`는 액션 정의 작업에서 배열을 v2 값으로 더할지 정의에서 뺄지 정한다. 더하면 `bot-guard` 계약, 벡터, 이 문서를 함께 고친다
 - 문자열 8192바이트는 `post_review_comment`의 `summary` 상한 8KiB에 맞춘 값이다
 
 ### attachments
 
 | 필드 | 규칙 |
 |---|---|
-| `name` | `^[a-z][a-z0-9_]{0,63}$`. 서로 다르고 `params`의 키와 겹치지 않음 |
+| `name` | `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. 경로 구분자가 없고 문서 안에서 중복되지 않음 |
 | `sha256` | 첨부 바이트의 SHA-256, 소문자 16진 64자 |
 | `size` | 1~1048576바이트 |
 
 - 개수 0~8. 없으면 `[]`이고 `null`로 쓰지 않는다
-- `name`은 정의에서 타입이 `attachment`인 파라미터 이름이다. 이 파라미터는 `params`에 넣지 않는다
-- 원소의 키 순서는 `name`, `sha256`, `size`. `size`가 음수나 소수면 `malformed_payload`, 0이나 상한 초과면 `invalid_field`
+- 원소의 키 순서는 `name`, `sha256`, `size`
 
 ### 정책 승인
 
@@ -92,7 +91,7 @@
   - `action`이 `post_review_comment`
   - 문자열이 문서의 `action`, `action_type_version`으로 만든 값과 같음
 - 허용 액션은 코드 상수다. 설정으로 늘리지 않는다
-- `Verifier`는 기본값으로 `policy:` 승인자를 모두 거부한다(`approvers`의 `policy`). `bot-guard`와 같은 판정이다. 정책 문서를 받는 게시기만 `VerifierConfig.AllowPolicy`를 켜고 이때 위 세 조건을 검사한다. 사람 승인 수를 정책 문서로 채우는 일을 막는다
+- `MinApprovers`가 1이면 정책 승인 하나로 승인자 수 검사를 통과한다. 사람 승인이 필요한 액션을 실행하는 쪽은 `policy:` 승인자가 있는 문서를 따로 거부한다. `bot-guard`는 허용 목록 단계(`bot-guard#4`)에서 거부한다
 
 ## 공개 인터페이스
 
@@ -101,15 +100,13 @@ const Domain = "bot-loop/approval/v2\x00"
 const Version = 2
 const MaxEnvelopeBytes = 16 * 1024
 
-// Param은 이름과 값 하나다. 필드는 비공개라 문자열·정수·문자열 배열 밖의 값을 만들 수 없다.
+// Param은 이름과 값 하나다. 필드는 비공개라 문자열·정수 밖의 값을 만들 수 없다.
 type Param struct{ /* 비공개 */ }
 func StringParam(name, value string) Param
 func IntParam(name string, value int64) Param
-func ListParam(name string, values []string) Param // values를 복사한다
 func (p Param) Name() string
 func (p Param) StringValue() (string, bool)
 func (p Param) IntValue() (int64, bool)
-func (p Param) ListValue() ([]string, bool)
 
 // Params는 정의 순서를 지키는 목록이다. map으로 바꾸지 않는다.
 type Params []Param
@@ -117,7 +114,7 @@ type Params []Param
 type Attachment struct {
 	Name   string
 	SHA256 string
-	Size   uint64
+	Size   int64
 }
 
 // Payload는 기존 10개 필드 뒤에 셋을 더한다.
@@ -154,7 +151,6 @@ type VerifierConfig struct {
 	MinApprovers int               // 1 이상
 	MaxTTL       time.Duration     // 1초 이상
 	ClockSkew    time.Duration     // 0 이상
-	AllowPolicy  bool              // 정책 승인 문서를 받는 게시기만 true
 }
 func NewVerifier(cfg VerifierConfig) (*Verifier, error)
 func (v *Verifier) Verify(envelope []byte, now time.Time) (Verified, error)
@@ -225,7 +221,7 @@ type VerifyError struct {
 | 5 | `malformed_signature` | `sig`가 base64url 64바이트가 아님 |
 | 6 | `malformed_envelope` | `payload`가 base64url이 아님 |
 | 7 | `bad_signature` | 서명 불일치. 접두사가 다른 문서도 여기 |
-| 8 | `malformed_payload` | payload 해석 실패, `params` 정수 범위 밖 |
+| 8 | `malformed_payload` | payload 해석 실패 |
 | 9 | `invalid_field` | 필드 규칙 위반 |
 | 10 | `not_yet_valid` | `approved_at > now + ClockSkew` |
 | 11 | `expired` | `now >= expires_at` |
@@ -238,32 +234,91 @@ type VerifyError struct {
 ## 공유 벡터
 
 - 원본은 `bot-guard` main의 `testdata/approval/v2/vectors.json`이다. 이 저장소의 `signature/testdata/vectors.json`은 바이트가 같은 사본이고 `signature/vectors_test.go`와 README에 가져온 커밋 SHA를 적는다
-- 두 구현 작업은 같은 단계라 원본이 늦을 수 있다. 그동안은 `bot-guard` 설계 문서 `docs/design/tasks/bg-v2.md`의 부록에서 꺼낸 파일로 개발하고, PR은 원본이 main에 들어온 뒤 그 사본으로 바꿔 병합한다. 이 저장소에서 벡터를 따로 만들지 않는다
-- 이 계약이 확인한 벡터의 SHA-256: `5961808afd135b6024ef0e1b5dfe698f8782870340249080ebf179244dd0e41a`(26개). 원본의 값이 다르면 달라진 벡터를 이 문서의 「형식」과 대조하고, 어긋나면 멈추고 두 이슈에 적는다
-- 원소: `name`, `now`, `min_approvers`, `expect`, `envelope`(문자열). 설정은 `max_ttl_secs` 86400, `clock_skew_secs` 60, `key_id` `bot-approval-test`, `AllowPolicy` false
-- 시드는 RFC 8032 7.1 TEST 1의 공개 테스트 키다(https://www.rfc-editor.org/rfc/rfc8032#section-7.1). ed25519는 결정적이라 payload 바이트가 같으면 `sig`도 같다
+- 원소 형식은 지금과 같다: `name`, `envelope`(문자열), `now`, `min_approvers`, `expect`
+- 두 구현 작업은 같은 단계라 원본이 늦을 수 있다. 그동안은 `bot-guard` 설계 문서 `docs/design/tasks/bg-v2.md`의 부록에서 꺼낸 파일로 개발하고, PR은 원본이 main에 들어온 뒤 그 사본으로 바꿔 병합한다. 이 저장소에서 벡터 파일을 따로 만들지 않는다
+- 이 계약이 확인한 파일은 31개이고 SHA-256은 `8ebc20ab20ab541f1610c4c59531378fee004d43c610e628339025fe6de9e6d4`다. 원본이 다르면 아래 표와 대조하고, 이름이 빠지거나 기대값이 다르면 멈추고 두 이슈에 적는다
+- 시드는 RFC 8032 7.1 TEST 1의 공개 테스트 키(https://www.rfc-editor.org/rfc/rfc8032#section-7.1), `key_id`는 `bot-approval-test`, `max_ttl_secs` 86400, `clock_skew_secs` 60. ed25519는 결정적이라 payload 바이트가 같으면 `sig`도 같다
 
-벡터마다 확인하는 것:
+### 통과 벡터
 
-| `expect` | v2 접두사로 본 서명 | payload 바이트에 다시 서명한 봉투 | `Payload`에서 다시 발급한 봉투 |
-|---|---|---|---|
-| `ok`(5개) | 유효 | 바이트가 같음 | 바이트가 같음 |
-| `bad_signature`, `unsupported_version` | 무효 | 비교 안 함 | 비교 안 함 |
-| `malformed_envelope` | 유효 | 비교 안 함(봉투에 필드를 덧붙인 벡터) | 비교 안 함 |
-| 그 밖 | 유효 | 바이트가 같음 | 비교 안 함 |
+각 블록의 첫 줄은 payload 바이트, 둘째 줄은 봉투의 `sig`다. `<U+2028>`, `<U+007F>`는 그 자리에 이스케이프 없이 들어가는 글자 하나다.
 
-규칙을 고정하는 벡터:
+`정상 1명` (`now` 1800000010, `min_approvers` 1)
 
-| 규칙 | 벡터 이름 |
-|---|---|
-| 키 순서(`ttl`, `cidr`, `gateway`로 이름순이 아님) | 정상 1명, params 키 순서 비정렬 |
-| 정수 경계와 0 | 정상 정수 경계 |
-| 숫자 표기 | params 소수, params 지수 표기, params 음의 0, params 정수 범위 밖 |
-| 문자열 이스케이프(한글, `<`, `>`, `&`, `"`, `\n`), 문자열 배열, 첨부 | 정상 첨부와 문자열 배열 |
-| 중복 키 | params 중복 키 |
-| 모르는 필드 | 봉투 모르는 필드, payload 모르는 필드, 첨부 모르는 필드 |
-| v1 거부 | v1 문서, v1 접두사로 서명한 v2 봉투, v1 필드만 있는 payload |
-| 정책 승인 | 정책 승인(`action`이 `block_ip`라 `AllowPolicy`를 켜도 `invalid_field`) |
+```text
+{"proposal_id":"prop-0001","action":"create_issue","target":"bot-loop/bot-guard","reason":"vector","bound_sha":"","approvers":["alice"],"approved_at":1800000000,"expires_at":1800003600,"nonce":"00112233445566778899aabbccddeeff","traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","action_type_version":"0123456789abcdef","params":{},"attachments":[]}
+sig WqEVnYFEzoMcmib8Prbu-MZdaF5e5orcxWZ4NZm-23VCySGahlQLXOgnsUqP3mENZStunw8XZw0n-PU3Y4L_DA
+```
+
+`정상 2명` (`now` 1800000010, `min_approvers` 2)
+
+```text
+{"proposal_id":"prop-0001","action":"create_issue","target":"bot-loop/bot-guard","reason":"vector","bound_sha":"","approvers":["alice","bob"],"approved_at":1800000000,"expires_at":1800003600,"nonce":"00112233445566778899aabbccddeeff","traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","action_type_version":"0123456789abcdef","params":{},"attachments":[]}
+sig Nad_0QWVUBnFFEMksr8GBvVpVlSVCsaRwomVpq1OHCXDRcT2kbeEKOx_nAOonOEbx57OmuOL0VUQ3DAramu5Cg
+```
+
+`params 정의 순서` (`now` 1800000010, `min_approvers` 2)
+
+```text
+{"proposal_id":"prop-0001","action":"block_ip","target":"203.0.113.0/24","reason":"vector","bound_sha":"","approvers":["alice","bob"],"approved_at":1800000000,"expires_at":1800003600,"nonce":"00112233445566778899aabbccddeeff","traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","action_type_version":"0123456789abcdef","params":{"cidr":"203.0.113.0/24","ttl":86400,"gateway":"gw-1","evidence":"alert:42"},"attachments":[]}
+sig hUEkwjEdupjSJykFCeOt8th1983Pxnvfw1UrGmsMXCn3BNGBATXGj0FQ91n69i-IzuV9CXIW1Q88eClHrrqSBg
+```
+
+`params 정수 경계` (`now` 1800000010, `min_approvers` 1)
+
+```text
+{"proposal_id":"prop-0001","action":"create_issue","target":"bot-loop/bot-guard","reason":"vector","bound_sha":"","approvers":["alice"],"approved_at":1800000000,"expires_at":1800003600,"nonce":"00112233445566778899aabbccddeeff","traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","action_type_version":"0123456789abcdef","params":{"zero":0,"max":9007199254740991,"min":-9007199254740991},"attachments":[]}
+sig xefyq6bUUN7775gOlhfIlbJjYjLNZMabP_QJxYrSH6yIC8eT5tVCAmJqXG8bYtElDUSG8Iwfpz026b3E6sYAAw
+```
+
+`문자열 이스케이프` (`now` 1800000010, `min_approvers` 1)
+
+```text
+{"proposal_id":"prop-0001","action":"create_issue","target":"bot-loop/bot-guard","reason":"한글 <b>&\"\\/\n\t<U+2028><U+007F>\u0001","bound_sha":"","approvers":["alice"],"approved_at":1800000000,"expires_at":1800003600,"nonce":"00112233445566778899aabbccddeeff","traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","action_type_version":"0123456789abcdef","params":{"title":"a<b>&c","body":"첫 줄\n둘째 줄"},"attachments":[]}
+sig jkQssNvYjieQ0lyupwjgDkryMxaz3xLq8DU-P99WeXuTu53u48lHQm6ICCqRkFX-gJ93yk0CS-xSvb2gsUcoCA
+```
+
+`정책 승인과 첨부` (`now` 1800000010, `min_approvers` 1)
+
+```text
+{"proposal_id":"prop-0001","action":"post_review_comment","target":"pr:bot-loop/bot-guard#24","reason":"vector","bound_sha":"0123456789abcdef0123456789abcdef01234567","approvers":["policy:post_review_comment@0123456789abcdef"],"approved_at":1800000000,"expires_at":1800003600,"nonce":"00112233445566778899aabbccddeeff","traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01","action_type_version":"0123456789abcdef","params":{"pr":"pr:bot-loop/bot-guard#24","head_sha":"0123456789abcdef0123456789abcdef01234567","comments":"comments.json","summary":"요약"},"attachments":[{"name":"comments.json","sha256":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945","size":2}]}
+sig ybI5Gi0JLWQmYsjRSPAmhKnC6wFzw-QaV5UKv0xcnRwrWJXy6k4xq8G6pkk8KP0RvHFYGEEB_cE9kznHN5b5Dg
+```
+
+- `params 정의 순서`는 `ttl`이 `gateway`보다 앞이라 이름순으로 정렬하면 바이트가 달라진다
+- 첨부 `comments.json`의 내용은 `[]` 2바이트다
+
+### 거부 벡터
+
+「정상 1명」을 기준 문서 A, 「정책 승인과 첨부」를 기준 문서 B라고 적는다. 「다시 서명」은 고친 payload에 v2 접두사로 새로 서명한다는 뜻이다. 표에 없으면 `now` 1800000010, `min_approvers` 1.
+
+| 이름 | 만드는 법 | `expect` |
+|---|---|---|
+| 필드 변조 | A의 payload에서 `bot-guard`를 `bot-guarD`로 바꾸고 `sig`는 그대로 | `bad_signature` |
+| v1 접두사로 서명 | A의 payload에 v1 접두사로 서명, `v`는 2 | `bad_signature` |
+| 봉투 버전 1 | 위 문서의 `v`를 1로 | `unsupported_version` |
+| 만료 | A, `now` 1800003600 | `expired` |
+| 승인자 부족 | A, `min_approvers` 2 | `too_few_approvers` |
+| payload 모르는 필드 | A의 맨 앞에 `"extra":1` 추가, 다시 서명 | `malformed_payload` |
+| payload 필드 누락 | A에서 `attachments` 삭제, 다시 서명 | `malformed_payload` |
+| attachments 모르는 필드 | B의 첨부에 `"url":"x"` 추가, 다시 서명 | `malformed_payload` |
+| params 중복 키 | A의 `params`를 `{"a":1,"a":2}`로, 다시 서명 | `malformed_payload` |
+| params 소수 | `{"a":1.0}` | `malformed_payload` |
+| params 지수 | `{"a":1e3}` | `malformed_payload` |
+| params 음의 영 | `{"a":-0}` | `malformed_payload` |
+| params 불리언 | `{"a":true}` | `malformed_payload` |
+| params null | `{"a":null}` | `malformed_payload` |
+| params 중첩 | `{"a":{}}` | `malformed_payload` |
+| params 정수 범위 밖 | `{"a":9007199254740992}` | `invalid_field` |
+| params i64 밖 | `{"a":9223372036854775808}` | `malformed_payload` |
+| action_type_version 형식 | A의 버전을 `0123456789ABCDEF`로, 다시 서명 | `invalid_field` |
+| 정책 승인 버전 불일치 | B의 승인자를 `policy:post_review_comment@fedcba9876543210`으로, 다시 서명 | `invalid_field` |
+| 정책 승인 금지 액션 | A의 승인자를 `policy:create_issue@0123456789abcdef` 하나로, 다시 서명 | `invalid_field` |
+| 해석 불가 payload와 위조 서명 | payload는 `not json`, `sig`는 0 64바이트 | `bad_signature` |
+| 봉투 모르는 필드 | A의 봉투 맨 앞에 `"alg":"none"` 추가 | `malformed_envelope` |
+| 봉투 배열 | A의 봉투를 `[2,key_id,payload,sig]`로 씀 | `malformed_envelope` |
+| payload 배열 | A의 payload를 값만 순서대로 담은 배열로 바꾸고 다시 서명 | `malformed_payload` |
+| attachments 배열 | B의 첨부 원소를 `[name,sha256,size]`로 바꾸고 다시 서명 | `malformed_payload` |
 
 ## 파일별 변경
 
@@ -283,7 +338,7 @@ type VerifyError struct {
 | `cmd/approval-pubkey/**` | 변경 없음. 기존 테스트 통과만 확인 |
 
 - `signature/seed.go`는 고치지 않는다
-- Go 파일에 v1 접두사 문자열을 적지 않는다. v1 거부 테스트는 벡터 파일의 「v1 접두사로 서명한 v2 봉투」, 「v1 문서」를 읽어서 한다
+- Go 파일에 v1 접두사 문자열을 적지 않는다. v1 거부 테스트는 벡터 파일의 「v1 접두사로 서명」, 「봉투 버전 1」을 읽어서 한다
 
 ## 안전장치별 테스트
 
@@ -304,12 +359,10 @@ type VerifyError struct {
 
 | 테스트 | 확인하는 것 |
 |---|---|
-| `TestVectors_ByteForByte` | 통과 벡터를 해석한 `Payload`로 다시 발급하면 봉투가 바이트까지 같음 |
-| `TestVectors_VerifyCodes` | 벡터 전부의 `expect`가 `Verify` 결과와 같음. 이름 26개를 테스트 안 상수로 고정해 벡터가 빠지면 실패 |
+| `TestVectors_ByteForByte` | 통과 벡터 6개는 해석한 `Payload`로 다시 발급한 봉투가 바이트까지 같음. `bad_signature`, `unsupported_version`, `malformed_envelope`를 뺀 25개는 payload 바이트에 다시 서명한 봉투가 같음 |
+| `TestVectors_VerifyCodes` | 벡터 전부의 `expect`가 `Verify` 결과와 같음. 위 두 표의 이름 31개를 테스트 안 상수로 고정해 벡터가 빠지면 실패 |
 | `TestParams_KeepsDefinitionOrder` | 이름순이 아닌 순서가 직렬화에 그대로 남음 |
 | `TestVerify_RejectsDuplicateAndCaseVariantKeys` | 봉투와 payload의 중복 키, `Action` 같은 대소문자 변형 거부 |
-| `TestVerify_RejectsArrayForObject` | 봉투, payload, 첨부 원소를 값 순서가 맞는 JSON 배열로 쓴 문서 거부 |
-| `TestVerify_PolicyNeedsOptIn` | 올바른 정책 문서가 `AllowPolicy` false면 `invalid_field`, true면 통과. true여도 버전 불일치, 다른 액션, 사람 승인자와 섞인 문서는 거부 |
 | `TestVerify_RejectsMissingAndNullField` | 필드 13개 각각의 누락과 `null` 거부 |
 | `TestVerify_DoesNotParsePayloadBeforeSignature` | 서명이 틀리고 payload가 JSON이 아니면 `bad_signature` |
 | `TestSign_RejectsInvalidPayload` | 기존 행에 버전, 파라미터, 첨부 규칙 위반 행 추가 |
@@ -331,14 +384,14 @@ cmp signature/testdata/vectors.json <bot-guard clone>/testdata/approval/v2/vecto
 
 ## 확인한 것
 
-- 이 형식의 시제품(Go 발급기·검증기)이 `bot-guard` 설계 부록의 벡터 26개에서 `expect`와 모두 같은 코드를 냈다. 다시 서명한 봉투 20개와 `Payload`에서 다시 발급한 봉투 5개도 바이트가 같았다. Go 1.27.4, macOS arm64
+- 이 형식의 시제품(Go 발급기·검증기)이 `bot-guard` 설계 부록의 벡터 31개에서 `expect`와 모두 같은 코드를 냈다. 다시 서명한 봉투 25개와 `Payload`에서 다시 발급한 봉투 6개도 바이트가 같았다. Go 1.27.4, macOS arm64
+- `bot-guard` main `8eb1491`의 검증기를 v2로 고친 시제품(Rust 1.100.1)이 처음 26개에서 같은 코드를 냈고 통과 벡터를 다시 서명한 `sig`도 같았다
 - 시제품에서 접두사를 v1로 바꾸거나 `RejectUnknownMembers`를 빼면 해당 벡터가 실패했다
-- `reason` 4096바이트와 8192바이트 파라미터 하나를 넣은 봉투는 17030바이트였고 `too_large`로 거부됐다
 - 시제품은 저장소에 넣지 않았다
 
 ## 확인 못 한 것
 
-- `bot-guard` 설계 문서는 작성 시점에 main에 병합되기 전이었다. 병합본의 형식이 바뀌면 이 문서도 고친다
-- 발급 쪽 길이 검사와 `IssuePolicy`, `AllowPolicy`의 동작. 시제품에 넣지 않았다
+- `bot-guard` 설계 PR(`bot-loop/bot-guard#27`)의 병합본. 작성 시점에는 열려 있었다. 병합본의 형식이 다르면 두 이슈에서 맞춘 뒤 구현한다
+- 발급 쪽 길이 검사와 `IssuePolicy`의 동작. 시제품은 17030바이트 봉투가 `too_large`로 거부되는 것만 봤다
 - 약한 ed25519 공개 키 거부. Rust 쪽은 설정 단계에서 막지만 Go 표준 `crypto/ed25519`에는 그 검사 함수가 없다. `VerifierConfig.Keys`에는 `approval-pubkey`가 출력한 키만 넣는다
 - 실제 액션 유형 정의에서 만든 `ActionDetail`과의 연결. 정의 읽기 작업에서 확인한다
