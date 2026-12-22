@@ -72,29 +72,6 @@ func (r *Recorder) Record(ctx context.Context, e approval.Event) {
 	}
 }
 
-// refusalCodes는 거부 오류를 기록에 남길 코드로 바꾼다. 오류 문구에는 SHA 같은 값이 섞이므로 코드만 남긴다.
-var refusalCodes = []struct {
-	err  error
-	code string
-}{
-	{approval.ErrSelfApproval, "self_approval"},
-	{approval.ErrNotAllowed, "not_allowed"},
-	{approval.ErrSHAMismatch, "sha_mismatch"},
-	{approval.ErrDuplicateClick, "duplicate_click"},
-	{approval.ErrAlreadyExecuted, "already_executed"},
-	{approval.ErrRejected, "rejected"},
-	{approval.ErrCardMismatch, "card_mismatch"},
-}
-
-func refusalCode(err error) string {
-	for _, rc := range refusalCodes {
-		if errors.Is(err, rc.err) {
-			return rc.code
-		}
-	}
-	return "other"
-}
-
 // toRun은 사건을 record.Run으로 바꾼다.
 func toRun(e approval.Event, version string) record.Run {
 	p := e.Proposal
@@ -143,7 +120,7 @@ func toRun(e approval.Event, version string) record.Run {
 		if errors.Is(e.Err, approval.ErrExpired) {
 			attrs[record.ApprovalStatus] = "expired"
 		} else {
-			attrs[attrRefusal] = refusalCode(e.Err)
+			attrs[attrRefusal] = approval.RefusalCode(e.Err)
 		}
 	}
 	return record.Run{Attrs: attrs, Start: e.Start, End: e.End}

@@ -29,6 +29,7 @@ type Click struct {
 	TeamID     string // 조직 설치로 team이 null이면 user.team_id
 	UserID     string
 	DedupeKey  string // api_app_id/team/user/action_id/action_ts
+	AppID      string // api_app_id
 }
 
 type blockActions struct {
@@ -62,8 +63,13 @@ func ParseBlockAction(body []byte) (Click, error) {
 	if len(vals) != 1 {
 		return Click{}, badPayload("payload가 하나가 아님")
 	}
+	return ParseInteraction([]byte(vals[0]))
+}
+
+// ParseInteraction은 block_actions payload JSON에서 클릭 하나를 꺼낸다. 보낸 쪽 확인은 호출자 몫이다.
+func ParseInteraction(payload []byte) (Click, error) {
 	var p blockActions
-	if err := json.Unmarshal([]byte(vals[0]), &p); err != nil {
+	if err := json.Unmarshal(payload, &p); err != nil {
 		return Click{}, badPayload("JSON 해석 실패")
 	}
 	if p.Type != "block_actions" {
@@ -103,5 +109,6 @@ func ParseBlockAction(body []byte) (Click, error) {
 		TeamID:     team,
 		UserID:     p.User.ID,
 		DedupeKey:  p.APIAppID + "/" + team + "/" + p.User.ID + "/" + a.ActionID + "/" + a.ActionTS,
+		AppID:      p.APIAppID,
 	}, nil
 }

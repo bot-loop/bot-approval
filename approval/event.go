@@ -83,10 +83,37 @@ func refusal(err error) bool {
 	for _, target := range []error{
 		ErrNotAllowed, ErrSelfApproval, ErrSHAMismatch, ErrExpired,
 		ErrDuplicateClick, ErrAlreadyExecuted, ErrRejected, ErrUnknownAction, ErrCardMismatch,
+		ErrRoleUnavailable,
 	} {
 		if errors.Is(err, target) {
 			return true
 		}
 	}
 	return false
+}
+
+// refusalCodes는 거부 오류를 밖에 남길 코드로 바꾼다. 오류 문구에는 SHA 같은 값이 섞이므로 코드만 남긴다.
+var refusalCodes = []struct {
+	err  error
+	code string
+}{
+	{ErrSelfApproval, "self_approval"},
+	{ErrNotAllowed, "not_allowed"},
+	{ErrSHAMismatch, "sha_mismatch"},
+	{ErrDuplicateClick, "duplicate_click"},
+	{ErrAlreadyExecuted, "already_executed"},
+	{ErrRejected, "rejected"},
+	{ErrCardMismatch, "card_mismatch"},
+	{ErrRoleUnavailable, "role_unavailable"},
+	{ErrExpired, "expired"},
+}
+
+// RefusalCode는 거부 오류의 코드다. 표에 없으면 "other"다.
+func RefusalCode(err error) string {
+	for _, rc := range refusalCodes {
+		if errors.Is(err, rc.err) {
+			return rc.code
+		}
+	}
+	return "other"
 }
