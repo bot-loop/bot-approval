@@ -17,7 +17,7 @@
 ## 아직 없는 것
 
 - Slack·메신저 콜백 서명 검증, 3초 응답, `event_id` 중복 제거.
-- 실제 핸들러(IP 차단 목록 갱신과 readback 확인, 배포 승인, 이슈 생성).
+- 실제 차단 장치(게이트웨이, WAF 등) 연동, 만료 지난 항목 청소와 해제, 배포 승인·이슈 생성 핸들러.
 - 실행 결과를 `bot-record` 형식으로 남기는 부분.
 
 ## 저장소
@@ -27,6 +27,18 @@
 ```go
 store, err := sqlitestore.Open("/var/lib/bot-approval/approval.db")
 gate := approval.New(store, nil)
+```
+
+## IP 차단
+
+`ipblock.New`가 `block_ip` 핸들러를 만든다. 2인 승인이 필요하고, 사설·예약·너무 넓은 대역과 허용 목록 대역은 실행 직전에 거절한다. 차단 항목에는 반드시 만료를 넣고, 넣은 뒤 `Blocklist.List`로 다시 읽어 확인한다. 확인하지 못하면 `ErrReadbackMismatch`로 실패하고 게이트는 성공으로 기록하지 않는다. 실제 장치는 `ipblock.Blocklist` 구현으로 붙이고, 파일 구현(`ipblock.FileBlocklist`)은 시험과 로컬용이다.
+
+```go
+h, err := ipblock.New(ipblock.Config{
+	List: &ipblock.FileBlocklist{Path: "blocklist.json"}, TTL: 24 * time.Hour,
+	Approvers: isLead,
+})
+gate.Register("block_ip", h)
 ```
 
 ## 검증
