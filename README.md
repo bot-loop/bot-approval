@@ -37,11 +37,27 @@
 
 제안 상태는 `approval.Store`에 둔다.
 
-- 구현: 메모리(`approval.NewMemStore`), SQLite(`approval/sqlitestore`)
-- SQLite는 재시작 뒤에도 선점한 제안을 다시 실행하지 않는다
+- 구현: 메모리(`approval.NewMemStore`), SQLite(`approval/sqlitestore`), Postgres(`approval/pgstore`)
+- SQLite와 Postgres는 재시작 뒤에도 선점한 제안을 다시 실행하지 않는다
 
 ```go
 store, err := sqlitestore.Open("/var/lib/bot-approval/approval.db")
+gate := approval.New(store, nil)
+```
+
+Postgres는 여러 프로세스가 같은 상태를 쓸 때 고른다.
+
+- 표는 `migrations/`의 SQL을 마이그레이션 역할로 먼저 적용한다. 서비스는 DDL을 실행하지 않고, 표가 없으면 `Open`이 실패한다
+- 서비스 역할에 필요한 권한은 두 표(`approval_proposals`, `approval_approvers`)의 `SELECT`, `INSERT`와 `approval_proposals`의 `UPDATE`다
+- 같은 제안의 승인·거절은 제안 행 잠금(`FOR UPDATE`, read committed 고정)으로 줄 세운다
+- 커밋이 오류로 끝나면 선점이 남았는지 알 수 없어 실행하지 않는다
+
+```go
+store, err := pgstore.Open(ctx, dsn) // dsn은 설정으로 받는다
+if err != nil {
+	return err
+}
+defer store.Close()
 gate := approval.New(store, nil)
 ```
 
@@ -183,7 +199,9 @@ public_key = "<base64url 무패딩 32바이트>"
 
 ```sh
 gofmt -l .
-go vet ./...
-golangci-lint run
-go test -race ./...
+go vet -tags integration ./...
+golangci-lint run --build-tags=integration
+go test -race -tags integration ./...
 ```
+
+- `integration` 태그 테스트는 Docker로 `postgres:18` 컨테이너를 띄우고 끝나면 지운다. Docker가 없으면 실패한다

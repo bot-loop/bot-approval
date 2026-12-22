@@ -81,6 +81,18 @@ func Run(t *testing.T, open func(t *testing.T) approval.Store) {
 		}
 	})
 
+	run("write_unknown", func(t *testing.T, s approval.Store) {
+		if _, claimed, err := s.AddApproval(ctx, "none", "a", at); !errors.Is(err, approval.ErrUnknownProposal) || claimed {
+			t.Fatalf("없는 제안 승인: claimed=%v %v", claimed, err)
+		}
+		if err := s.Reject(ctx, "none", "a", at); !errors.Is(err, approval.ErrUnknownProposal) {
+			t.Fatalf("없는 제안 거절: %v", err)
+		}
+		if err := s.Finish(ctx, "none", nil, at); !errors.Is(err, approval.ErrUnknownProposal) {
+			t.Fatalf("없는 제안 결과: %v", err)
+		}
+	})
+
 	run("approve_below_required", func(t *testing.T, s approval.Store) {
 		seed(t, s, 2)
 		if n, claimed := approve(t, s, "a"); n != 1 || claimed {
