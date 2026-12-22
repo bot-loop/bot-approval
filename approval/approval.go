@@ -57,6 +57,7 @@ type Proposal struct {
 // Handler는 등록된 행동 하나다. Check는 실행 직전 인자 검사, Run은 실제 변경이다.
 type Handler struct {
 	Approvers func(approver string) bool
+	Roles     RoleChecker // 있으면 Approvers를 보지 않는다
 	Check     func(ctx context.Context, target string) error
 	Run       func(ctx context.Context, target string) error
 	// MinApprovals는 이 행동에 필요한 최소 승인자 수다. 제안의 Required가 더 작으면 이 값으로 올린다.
@@ -181,8 +182,8 @@ func (g *Gate) ApproveCard(ctx context.Context, id, approver, currentSHA, cardSH
 	if !ok {
 		return refuse(fmt.Errorf("%w: %s", ErrUnknownAction, p.Action))
 	}
-	if h.Approvers == nil || !h.Approvers(approver) {
-		return refuse(ErrNotAllowed)
+	if err := h.authorize(ctx, p, approver); err != nil {
+		return refuse(err)
 	}
 	approvals, claimed, err := g.store.AddApproval(ctx, id, approver, g.now())
 	if err != nil {
@@ -277,9 +278,9 @@ func (g *Gate) Reject(ctx context.Context, id, approver string) error {
 		g.refuse(ctx, p, approver, approvals, err)
 		return err
 	}
-	if h.Approvers == nil || !h.Approvers(approver) {
-		g.refuse(ctx, p, approver, approvals, ErrNotAllowed)
-		return ErrNotAllowed
+	if err := h.authorize(ctx, p, approver); err != nil {
+		g.refuse(ctx, p, approver, approvals, err)
+		return err
 	}
 	at := g.now()
 	if err := g.store.Reject(ctx, id, approver, at); err != nil {

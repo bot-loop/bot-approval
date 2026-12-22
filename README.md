@@ -31,6 +31,10 @@
 ## 아직 없는 것
 
 - Slack Events API(`event_id`), 카드 전송, 결과 알림(`Worker.Report` 훅만 있음)
+- 온톨로지 제안 API와 접수 호출. `approval-gate`의 읽기 쪽만 있고 형식은 [docs/gate-api.md](docs/gate-api.md)의 제안
+- 승인 문서 폴더를 읽어 실행하는 `bot-guard` 명령
+- 컨테이너 이미지와 OCI 차트
+- 액션 정의를 온톨로지에서 읽기, 서명 직전 검증 규칙, 클릭 시점의 온톨로지 권한 확인. 지금은 규칙 파일의 고정 명단이 승인자를 정하고 역할 회수는 재시작해야 반영됨
 - 실제 차단 장치 연동, 만료 지난 항목 청소와 해제, 배포 승인·이슈 생성 실행: `bot-guard` 실행기 담당
 
 ## 저장소
@@ -39,7 +43,7 @@
 
 - DB에는 승인 상태와 1회 실행 표시만 둔다. 제안 내용(`action`, `target`, `reason`, 요청자, `bound_sha`, `trace_parent`)의 원본은 온톨로지 제안 기록이다
 - 구현: 메모리(`approval.NewMemStore`, 제안을 통째로 담고 단위 시험에만 씀), 상태 저장소(`approval.StateStore`)인 SQLite(`approval/sqlitestore`)와 Postgres(`approval/pgstore`)
-- 상태 저장소는 `approval.NewJoinedStore`로 제안 원본(`approval.ProposalSource`)과 묶어 게이트에 넣는다. 원본을 읽는 HTTP 구현은 아직 없다
+- 상태 저장소는 `approval.NewJoinedStore`로 제안 원본(`approval.ProposalSource`)과 묶어 게이트에 넣는다. 원본을 읽는 HTTP 구현은 `approval-gate`가 쓴다(`internal/proposalapi`)
 - 상태에 담는 값: 제안 ID, 필요한 승인 수, 기한, 카드 해시, 내용 해시, 승인자, 거절, 선점, 실행 결과. 승인 수·기한·카드 해시는 접수 때 값을 쓴다
 - 원본 내용의 해시가 접수 때와 다르면 `ErrProposalChanged`, 원본을 읽지 못하면 `ErrProposalUnavailable`이다. 둘 다 승인 상태를 바꾸지 않는다
 - SQLite와 Postgres는 재시작 뒤에도 선점한 제안을 다시 실행하지 않는다
@@ -83,6 +87,50 @@ if err != nil {
 }
 gate := approval.New(store, nil)
 ```
+
+## approval-gate 실행
+
+`cmd/approval-gate`가 게이트, 저장소, 카드, 서명을 조립해 띄운다. 제안 접수와 버튼 전달을 HTTP로 받고, 승인 수가 찬 제안의 승인 문서를 폴더에 쓴다. HTTP 인터페이스와 요청 서명은 [docs/gate-api.md](docs/gate-api.md).
+
+```sh
+go build -ldflags "-X main.version=v0.1.0" ./cmd/approval-gate
+APPROVAL_LISTEN=127.0.0.1:20080 APPROVAL_STORE=sqlite ... ./approval-gate
+```
+
+설정은 환경 변수로 받는다. 빈 값은 없는 것으로 보고, 표에 없는 `APPROVAL_` 키가 있으면 시작하지 않는다.
+
+| 키 | 필수 | 형식 |
+|---|---|---|
+| `APPROVAL_LISTEN` | 예 | `<주소>:<포트>` |
+| `APPROVAL_STORE` | 예 | `sqlite`(로컬), `postgres`(운영) |
+| `APPROVAL_SQLITE_PATH` | `sqlite`일 때 | 파일 경로 |
+| `APPROVAL_DATABASE_URL_FILE`, `_ENV` | `postgres`일 때 하나 | 비밀값. 접속 문자열. `sslmode=verify-full`(루프백·유닉스 소켓은 예외) |
+| `APPROVAL_KEY_ID` | 예 | 서명 키 이름 |
+| `APPROVAL_SEED_FILE`, `_ENV` | 하나 | 비밀값. 서명 시드 |
+| `APPROVAL_MAX_TTL_SECS` | 예 | 1~86400. `guard.toml`의 `max_ttl_secs` 이하 |
+| `APPROVAL_ACTIONS_FILE` | 예 | 액션 정의 |
+| `APPROVAL_RULES_FILE` | 예 | 승인 규칙 |
+| `APPROVAL_USERS_FILE` | 예 | Slack 사용자와 사람 ID |
+| `APPROVAL_SLACK_APP_ID` | 예 | 승인 앱의 `api_app_id` |
+| `APPROVAL_CALLER_KEYS_FILE`, `_ENV` | 하나 | 비밀값. `{"ontology":["<16진 64자>"],"runtime":["<16진 64자>"]}` |
+| `APPROVAL_PROPOSAL_API_URL` | 예 | `https://...`(루프백만 `http`) |
+| `APPROVAL_PROPOSAL_API_KEY_FILE`, `_ENV` | 하나 | 비밀값. 16진 64자 |
+| `APPROVAL_PROPOSAL_API_CA_FILE` | 아니오 | PEM. 사내 CA |
+| `APPROVAL_OUTBOX_DIR` | 예 | 있는 폴더. 다른 사용자(other) 권한 없음 |
+| `APPROVAL_OTLP_TRACES_URL` | 예 | traces 경로까지 적은 주소 |
+
+- `_ENV`는 값을 담은 다른 환경 변수의 이름이고 `APPROVAL_`로 시작하지 않는다
+- `_FILE`은 소유자만 읽는 일반 파일(0600)이어야 한다
+- 종료 코드: 0 정상 종료(`SIGTERM`, `SIGINT`), 2 설정 오류, 1 그 밖의 실패
+- 로그는 표준 오류에 JSON 한 줄씩. 본문, `reason`, 인자, 비밀값은 남기지 않는다
+
+설정 파일 셋은 JSON이고 모르는 필드와 중복 키를 거부한다.
+
+| 파일 | 예 | 검사 |
+|---|---|---|
+| 액션 | `[{"action":"create_issue","version":"0123456789abcdef","description":"이슈를 만든다","risk":"medium","revert_kind":"action","revert_action":"close_issue","params":[{"name":"title","type":"string"}]}]` | `signature.NewActionDefs`. `bot-guard`가 고정한 정의와 값이 같아야 함 |
+| 규칙 | `{"create_issue":{"min_approvals":1,"approvers":["person:alice"]}}` | 액션 이름 집합이 액션 파일과 같음. `min_approvals` 1~16, `risk: high`면 2 이상 |
+| 사용자 | `{"T0001/U0001":"person:alice"}` | 값은 `person:`으로 시작 |
 
 ## IP 차단
 
@@ -162,7 +210,7 @@ gate.Register("block_ip", h)
 
 - 없는 제안에 대한 클릭은 붙일 trace가 없어 기록하지 않는다
 - 거부는 `bot.execution_status=success`다. 게이트가 정해진 대로 거부한 정상 처리이고 거부 수는 `bot.refusal`로 센다
-- 거부 코드: `self_approval`, `not_allowed`, `sha_mismatch`, `duplicate_click`, `already_executed`, `rejected`, `card_mismatch`, `other`. 오류 문구에는 SHA 같은 값이 섞이므로 코드만 남긴다
+- 거부 코드: `self_approval`, `not_allowed`, `sha_mismatch`, `duplicate_click`, `already_executed`, `rejected`, `card_mismatch`, `role_unavailable`, `other`. 오류 문구에는 SHA 같은 값이 섞이므로 코드만 남긴다
 - `approval`과 `executed`·`failed`는 한 번의 클릭에서 이 순서로 두 건이 나온다
 - span 이름은 `bot.run bot-approval`이다
 

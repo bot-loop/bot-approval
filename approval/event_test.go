@@ -3,6 +3,7 @@ package approval
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -240,5 +241,19 @@ func TestEvents_ApproveAfterExecuted(t *testing.T) {
 	wantKinds(t, rec, EventProposed, EventApproval, EventExecuted, EventRefused)
 	if !errors.Is(rec.events[3].Err, ErrAlreadyExecuted) {
 		t.Fatalf("Err: %v", rec.events[3].Err)
+	}
+}
+
+// 기록에 남는 거부 코드는 botrecord에서 옮기기 전 값과 같아야 한다.
+func TestRefusalCode_KeepsRecordValues(t *testing.T) {
+	for err, want := range map[error]string{
+		ErrSelfApproval: "self_approval", ErrNotAllowed: "not_allowed", ErrSHAMismatch: "sha_mismatch",
+		ErrDuplicateClick: "duplicate_click", ErrAlreadyExecuted: "already_executed", ErrRejected: "rejected",
+		ErrCardMismatch: "card_mismatch", ErrUnknownAction: "other",
+		ErrRoleUnavailable: "role_unavailable", ErrExpired: "expired",
+	} {
+		if got := RefusalCode(fmt.Errorf("감쌈: %w", err)); got != want {
+			t.Errorf("%v: %s, 원하는 값 %s", err, got, want)
+		}
 	}
 }
