@@ -30,6 +30,7 @@ var (
 	ErrAlreadyExecuted  = errors.New("이미 실행된 제안")
 	ErrRejected         = errors.New("거절된 제안")
 	ErrInvalidArguments = errors.New("실행 직전 인자 검사 실패")
+	ErrSignFailed       = errors.New("승인 문서 서명 실패")
 
 	ErrDuplicateProposal = errors.New("같은 ID의 제안이 이미 있음")
 	ErrInvalidProposal   = errors.New("제안 형식 오류")
@@ -65,6 +66,7 @@ type Gate struct {
 	store    Store
 	now      func() time.Time
 	recorder Recorder
+	issuer   Issuer
 }
 
 // New는 게이트를 만든다. store가 nil이면 NewMemStore, now가 nil이면 time.Now를 쓴다.
@@ -123,8 +125,10 @@ func (g *Gate) Propose(ctx context.Context, p Proposal) error {
 
 // Result는 승인 클릭 한 번의 결과다.
 type Result struct {
-	Executed  bool // 이번 클릭으로 실행됐나
-	Approvals int  // 지금까지 모인 승인 수
+	Executed bool // 이번 클릭으로 실행됐나
+	// Envelope는 이번 클릭으로 승인 수가 차서 발급한 서명된 승인 문서다. Issuer를 단 게이트에서만 채워진다.
+	Envelope  string
+	Approvals int // 지금까지 모인 승인 수
 	Required  int
 }
 
@@ -177,15 +181,28 @@ func (g *Gate) Approve(ctx context.Context, id, approver, currentSHA string) (Re
 		return res, nil
 	}
 	start := g.now()
-	var runErr error
-	if h.Check != nil {
-		if err := h.Check(ctx, p.Target); err != nil {
-			runErr = fmt.Errorf("%w: %v", ErrInvalidArguments, err)
-		}
+	if err := h.precheck(ctx, p.Target); err != nil {
+		return g.finish(ctx, res, p, approver, approvals, start, err)
 	}
-	if runErr == nil {
-		runErr = h.Run(ctx, p.Target)
+	if issuer := g.getIssuer(); issuer != nil {
+		return g.issue(ctx, issuer, res, p, approver, approvals, start)
 	}
+	return g.finish(ctx, res, p, approver, approvals, start, h.Run(ctx, p.Target))
+}
+
+// precheck는 실행 직전 인자 검사다. Check가 없으면 통과한다.
+func (h Handler) precheck(ctx context.Context, target string) error {
+	if h.Check == nil {
+		return nil
+	}
+	if err := h.Check(ctx, target); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidArguments, err)
+	}
+	return nil
+}
+
+// finish는 선점한 실행의 결과를 기록기와 저장소에 남긴다.
+func (g *Gate) finish(ctx context.Context, res Result, p Proposal, approver string, approvals int, start time.Time, runErr error) (Result, error) {
 	end := g.now()
 	res.Executed = runErr == nil
 	e := Event{Kind: EventExecuted, Proposal: p, Actor: approver, Approvals: approvals, Start: start, End: end}
@@ -193,10 +210,30 @@ func (g *Gate) Approve(ctx context.Context, id, approver, currentSHA string) (Re
 		e.Kind, e.Err = EventFailed, runErr
 	}
 	g.emit(ctx, e)
-	if finErr := g.store.Finish(ctx, id, runErr, end); finErr != nil {
+	if finErr := g.store.Finish(ctx, p.ID, runErr, end); finErr != nil {
 		return res, errors.Join(runErr, fmt.Errorf("실행 결과 기록 실패: %w", finErr))
 	}
 	return res, runErr
+}
+
+// issue는 승인 수가 찬 제안에 서명한 승인 문서를 발급한다. 실행은 문서를 검증하는 쪽이 한다.
+// 선점은 이미 끝났으므로 같은 제안에 두 번 서명하지 않는다. 문서를 잃어도 다시 발급하지 않고 새 제안을 만든다.
+func (g *Gate) issue(ctx context.Context, issuer Issuer, res Result, p Proposal, approver string, approvals int, start time.Time) (Result, error) {
+	rec, err := g.store.Get(ctx, p.ID)
+	var envelope []byte
+	if err == nil {
+		envelope, err = issuer.Issue(rec, g.now())
+	}
+	if err != nil {
+		return g.finish(ctx, res, p, approver, approvals, start, fmt.Errorf("%w: %v", ErrSignFailed, err))
+	}
+	end := g.now()
+	res.Envelope = string(envelope)
+	g.emit(ctx, Event{Kind: EventSigned, Proposal: p, Actor: approver, Approvals: approvals, Start: start, End: end})
+	if finErr := g.store.Finish(ctx, p.ID, nil, end); finErr != nil {
+		return res, fmt.Errorf("발급 결과 기록 실패: %w", finErr)
+	}
+	return res, nil
 }
 
 // refuse는 게이트 검사로 거부한 클릭을 기록기에 알린다.
