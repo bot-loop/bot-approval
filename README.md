@@ -35,30 +35,52 @@
 
 ## 저장소
 
-제안 상태는 `approval.Store`에 둔다.
+게이트는 `approval.Store`를 쓴다.
 
-- 구현: 메모리(`approval.NewMemStore`), SQLite(`approval/sqlitestore`), Postgres(`approval/pgstore`)
+- DB에는 승인 상태와 1회 실행 표시만 둔다. 제안 내용(`action`, `target`, `reason`, 요청자, `bound_sha`, `trace_parent`)의 원본은 온톨로지 제안 기록이다
+- 구현: 메모리(`approval.NewMemStore`, 제안을 통째로 담고 단위 시험에만 씀), 상태 저장소(`approval.StateStore`)인 SQLite(`approval/sqlitestore`)와 Postgres(`approval/pgstore`)
+- 상태 저장소는 `approval.NewJoinedStore`로 제안 원본(`approval.ProposalSource`)과 묶어 게이트에 넣는다. 원본을 읽는 HTTP 구현은 아직 없다
+- 상태에 담는 값: 제안 ID, 필요한 승인 수, 기한, 카드 해시, 내용 해시, 승인자, 거절, 선점, 실행 결과. 승인 수·기한·카드 해시는 접수 때 값을 쓴다
+- 원본 내용의 해시가 접수 때와 다르면 `ErrProposalChanged`, 원본을 읽지 못하면 `ErrProposalUnavailable`이다. 둘 다 승인 상태를 바꾸지 않는다
 - SQLite와 Postgres는 재시작 뒤에도 선점한 제안을 다시 실행하지 않는다
-- SQLite 판 1 파일은 `Open`이 `card_sha256` 열을 더한다. 열이 생기기 전 제안은 서명되지 않는다
+- SQLite 판 1·2 파일은 `Open`이 판 3으로 올리며 제안 내용 열을 지운다. 내용 해시가 생기기 전 제안은 승인되지 않는다
 
 ```go
-store, err := sqlitestore.Open("/var/lib/bot-approval/approval.db")
+states, err := sqlitestore.Open("/var/lib/bot-approval/approval.db")
+if err != nil {
+	return err
+}
+store, err := approval.NewJoinedStore(states, source) // source는 approval.ProposalSource
+if err != nil {
+	return err
+}
 gate := approval.New(store, nil)
 ```
 
 Postgres는 여러 프로세스가 같은 상태를 쓸 때 고른다.
 
-- 표는 `migrations/`의 SQL을 마이그레이션 역할로 먼저 적용한다. 서비스는 DDL을 실행하지 않고, 표나 열(`0002_approval_card.sql`)이 없으면 `Open`이 실패한다
-- 서비스 역할에 필요한 권한은 두 표(`approval_proposals`, `approval_approvers`)의 `SELECT`, `INSERT`와 `approval_proposals`의 `UPDATE`다
+- 표는 `migrations/`의 SQL을 마이그레이션 역할로 번호순으로 먼저 적용한다. 서비스는 DDL을 실행하지 않고, 표나 열(`0002_approval_card.sql`, `0003_approval_content_hash.sql`)이 없으면 `Open`이 실패한다
+- `0003_approval_content_hash.sql`은 내용 해시 열을 더하고, `0004_drop_proposal_content.sql`은 제안 내용 열을 지운다
+- 서비스 역할에 필요한 권한
+
+| 표 | 권한 |
+|---|---|
+| `approval_proposals` | `SELECT`, `INSERT`, `UPDATE (rejected_by, rejected_at, claimed_at, finished_at, run_err)` |
+| `approval_approvers` | `SELECT`, `INSERT` |
+
 - 같은 제안의 승인·거절은 제안 행 잠금(`FOR UPDATE`, read committed 고정)으로 줄 세운다
 - 커밋이 오류로 끝나면 선점이 남았는지 알 수 없어 실행하지 않는다
 
 ```go
-store, err := pgstore.Open(ctx, dsn) // dsn은 설정으로 받는다
+states, err := pgstore.Open(ctx, dsn) // dsn은 설정으로 받는다
 if err != nil {
 	return err
 }
-defer store.Close()
+defer states.Close()
+store, err := approval.NewJoinedStore(states, source)
+if err != nil {
+	return err
+}
 gate := approval.New(store, nil)
 ```
 
