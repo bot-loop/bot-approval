@@ -127,19 +127,20 @@ gate := approval.New(store, nil).WithRecorder(rec)
 
 ## 승인 문서 서명
 
-`signature.Signer`가 승인 수가 찬 제안에 ed25519로 서명한 승인 문서(봉투)를 낸다(`bot-loop/bot-approval#7`). 형식의 단일 기준은 `bot-guard`의 Rust 검증기(`approval::verify`)와 그 README 「승인 문서 형식 v1」이다.
+`signature.Signer`가 승인 수가 찬 제안에 ed25519로 서명한 승인 문서(봉투) v2를 낸다(`bot-loop/bot-approval#12`). `bot-guard`와 같은 형식이고, 필드 규칙·발급·검증·키 교체는 [docs/approval-v2.md](docs/approval-v2.md)에 적는다.
 
-- 봉투: `{"v":1,"key_id":...,"payload":<base64url 무패딩>,"sig":<base64url 무패딩 64바이트>}`
-- 서명 대상: `"bot-loop/approval/v1\0"` + payload 바이트. 정규화 JSON이 아니라 payload 바이트 그대로에 서명한다
-- payload 필드 10개(`proposal_id`, `action`, `target`, `reason`, `bound_sha`, `approvers`, `approved_at`, `expires_at`, `nonce`, `traceparent`)와 규칙은 `bot-guard` README 표와 같다. 검증기가 거부할 payload는 서명 전에 `ErrInvalidPayload`로 막는다
-- 제안 해시 필드는 없다. 제안 필드 전체가 서명된 payload 안에 있어 해시가 따로 필요 없다
-- `approved_at`은 승인 수가 찬 시각, `expires_at`은 제안 기한이다. 제안 기한이 `approved_at + MaxTTL`을 넘으면 그 값으로 줄인다. `MaxTTL`은 `guard.toml`의 `max_ttl_secs` 이하로 둔다
-- `nonce`는 문서마다 `crypto/rand` 16바이트(16진 32자)
+- 봉투: `{"v":2,"key_id":...,"payload":<base64url 무패딩>,"sig":<base64url 무패딩 64바이트>}`, 16384바이트 이하
+- 서명 대상: `"bot-loop/approval/v2\0"` + payload 바이트 그대로
+- payload 필드 13개: 제안 필드와 승인자·시각·nonce·traceparent에 `action_type_version`, `params`, `attachments`
+- v1 문서는 발급하지도 받지도 않는다
 
 게이트 연결:
 
 ```go
-signer, err := signature.New(signature.Config{KeyID: "bot-approval-2027-01", Seed: seed, MaxTTL: 24 * time.Hour})
+signer, err := signature.New(signature.Config{
+	KeyID: "bot-approval-2027-01", Seed: seed, MaxTTL: 24 * time.Hour,
+	Action: actionSource, // 제안에 고정된 액션 유형 버전·파라미터·첨부. nil이면 발급 실패
+})
 gate := approval.New(store, nil).WithIssuer(signer)
 res, err := gate.Approve(ctx, id, approver, currentSHA) // 승인 수가 찬 클릭에서만 res.Envelope가 채워진다
 ```
@@ -169,15 +170,15 @@ public_key = "<base64url 무패딩 32바이트>"
 ```
 
 - 출력 조각을 `bot-guard`의 `guard.toml` `[approval]` 아래에 붙인다. `-seed-env <변수 이름>`도 된다
-- 키 교체: 새 키의 조각을 먼저 `guard.toml`에 더하고, 서명자의 `KeyID`와 시드를 바꾼 뒤, 옛 키 조각을 지운다(키를 지우면 폐기)
+- 키 교체 절차는 [docs/approval-v2.md](docs/approval-v2.md) 「키 교체」
 - 프로그램에서는 `Signer.PublicKey()`·`Signer.GuardConfigKey()`
 
 테스트 벡터:
 
-- `signature/testdata/vectors.json`은 `bot-loop/bot-guard` main `cda16fa34689e50cd31930b4bfb9f1c61f8c5791`의 `testdata/approval/v1/vectors.json` 사본이다
-- `TestVectors_ByteForByte`가 같은 payload에서 Go가 봉투 전체를 한 글자도 다르지 않게 내는지 본다. 서명이 유효해야 하는 벡터와 아닌 벡터도 가른다
+- `signature/testdata/vectors.json`은 `bot-loop/bot-guard` `04e23b3108dc6fcd009b2ff689035a5b7b8ab70b`(PR #27) `docs/design/tasks/bg-v2.md` 부록에서 꺼낸 사본이다. SHA-256 `8ebc20ab20ab541f1610c4c59531378fee004d43c610e628339025fe6de9e6d4`
+- 원본 `testdata/approval/v2/vectors.json`이 `bot-guard` main에 들어오면 그 사본으로 바꾸고 위 SHA도 바꾼다
+- `TestVectors_ByteForByte`는 같은 payload에서 봉투가 바이트까지 같은지, `TestVectors_VerifyCodes`는 검증 결과 코드가 같은지 본다
 - 테스트 키는 RFC 8032 7.1 TEST 1 공개 시험 키다. 실제 키가 아니다
-- 벡터를 갱신하면 위 SHA도 함께 바꾼다
 
 ## 검증
 
