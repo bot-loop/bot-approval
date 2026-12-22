@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -73,6 +73,8 @@ func TestIssue_SignsApprovedProposal(t *testing.T) {
 		ProposalID: "p1", Action: "block_ip", Target: "203.0.113.10", Reason: "rate", BoundSHA: sha,
 		Approvers: []string{"lead-a", "lead-b"}, ApprovedAt: t0.Add(10 * time.Second).Unix(), ExpiresAt: t0.Add(time.Hour).Unix(),
 		Nonce: "00112233445566778899aabbccddeeff", TraceParent: tparent,
+		ActionTypeVersion: typeVersion, Params: Params{StringParam("cidr", "203.0.113.10/32"), IntParam("ttl", 86400)},
+		Attachments: []Attachment{},
 	}
 	if got, w := mustJSON(t, p), mustJSON(t, want); got != w {
 		t.Fatalf("payload\n got: %s\nwant: %s", got, w)
@@ -112,7 +114,7 @@ func decodeAndVerify(t *testing.T, env []byte) Payload {
 	if err := json.Unmarshal(env, &w); err != nil {
 		t.Fatal(err)
 	}
-	if w.V != 1 || w.KeyID != testKeyID {
+	if w.V != Version || w.KeyID != testKeyID {
 		t.Fatalf("봉투 머리: %+v", w)
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(w.Payload)
@@ -126,8 +128,8 @@ func decodeAndVerify(t *testing.T, env []byte) Payload {
 	if !ed25519.Verify(ed25519.PublicKey(mustHex(t, testPubHex)), append([]byte(Domain), payload...), sig) {
 		t.Fatal("서명 검증 실패")
 	}
-	var p Payload
-	if err := json.Unmarshal(payload, &p); err != nil {
+	p, err := parsePayload(payload)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -265,5 +267,28 @@ func TestGate_SignFailureIsReportedAndNotRetried(t *testing.T) {
 	}
 	if _, err := g.Approve(ctx, "p1", "lead-b", ""); !errors.Is(err, approval.ErrAlreadyExecuted) {
 		t.Fatalf("서명 실패 뒤 재시도가 열려 있음: %v", err)
+	}
+}
+
+func TestIssue_RequiresActionDetail(t *testing.T) {
+	cause := errors.New("정의 조회 실패")
+	for name, source := range map[string]ActionSource{
+		"nil": nil,
+		"오류":  func(approval.Record) (ActionDetail, error) { return testDetail(), cause },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testSigner(t, func(c *Config) { c.Action = source })
+			env, err := s.Issue(record(), t0)
+			if !errors.Is(err, ErrNoActionDetail) || env != nil {
+				t.Fatalf("Issue: %v %s", err, env)
+			}
+			if source != nil && !errors.Is(err, cause) {
+				t.Fatalf("원인 오류를 잃음: %v", err)
+			}
+			env, err = s.IssuePolicy(policyRecord(), t0)
+			if !errors.Is(err, ErrNoActionDetail) || env != nil {
+				t.Fatalf("IssuePolicy: %v %s", err, env)
+			}
+		})
 	}
 }

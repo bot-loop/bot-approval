@@ -1,11 +1,11 @@
-// Package signature는 승인 수가 찬 제안에 ed25519로 서명한 승인 문서(봉투)를 발급한다.
+// Package signature는 승인 수가 찬 제안에 ed25519로 서명한 승인 문서(봉투) v2를 발급하고 검증한다.
 //
-// 형식의 단일 기준은 bot-guard의 Rust 검증기(`approval::verify`)와 README 「승인 문서 형식 v1」이다.
-//   - 봉투: {"v":1,"key_id":...,"payload":<base64url 무패딩>,"sig":<base64url 무패딩 64바이트>}
-//   - 서명 대상: "bot-loop/approval/v1\0" + payload 바이트. 정규화 JSON이 아니라 payload 바이트 그대로에 서명한다.
+// 형식은 bot-guard 검증기와 같고 docs/approval-v2.md에 적는다.
+//   - 봉투: {"v":2,"key_id":...,"payload":<base64url 무패딩>,"sig":<base64url 무패딩 64바이트>}
+//   - 서명 대상: "bot-loop/approval/v2\0" + payload 바이트. 정규화 JSON이 아니라 payload 바이트 그대로에 서명한다.
 //   - 시각은 Unix 초 정수(UTC)
 //
-// 이슈 본문의 「제안 해시」는 두지 않는다. 제안 필드(action·target·reason·bound_sha) 전체가 서명된 payload 안에 있다.
+// 제안 해시 필드는 두지 않는다. 제안 필드 전체가 서명된 payload 안에 있다.
 package signature
 
 import (
@@ -13,7 +13,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -24,19 +24,36 @@ import (
 )
 
 // Domain은 서명 대상 앞에 붙는 도메인 접두사다. 다른 용도의 서명을 승인으로 재사용하지 못하게 한다.
-const Domain = "bot-loop/approval/v1\x00"
+const Domain = "bot-loop/approval/v2\x00"
 
 // Version은 봉투 형식 버전이다.
-const Version = 1
+const Version = 2
+
+// MaxEnvelopeBytes는 봉투 크기 상한이다. 검증기가 같은 값을 넘는 봉투를 거부한다.
+const MaxEnvelopeBytes = 16 * 1024
 
 var (
 	ErrNotApproved = errors.New("승인 수가 차지 않았거나 서명할 수 없는 상태")
 	ErrBadKeyID    = errors.New("key_id 형식 오류(영문·숫자·._- 1~64자)")
 	ErrBadSeed     = errors.New("시드는 32바이트여야 함")
 	ErrBadMaxTTL   = errors.New("MaxTTL은 1초 이상이어야 함")
+
+	ErrEnvelopeTooLarge = errors.New("봉투가 크기 상한을 넘음")
+	ErrNoActionDetail   = errors.New("액션 유형 버전과 인자를 얻지 못함")
 )
 
 var keyIDRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// ActionDetail은 제안에 고정된 액션 유형 버전과 인자다.
+type ActionDetail struct {
+	TypeVersion string
+	Params      Params
+	Attachments []Attachment
+}
+
+// ActionSource는 제안 하나의 ActionDetail을 돌려준다. 제안 뒤에 바뀐 값을 돌려주면 안 된다.
+// context가 없으므로 네트워크를 쓰는 구현은 자체 타임아웃을 둔다.
+type ActionSource func(rec approval.Record) (ActionDetail, error)
 
 // Config는 서명자 설정이다.
 type Config struct {
@@ -48,6 +65,8 @@ type Config struct {
 	MaxTTL time.Duration
 	// Random은 nonce 난수 원천이다. nil이면 crypto/rand.
 	Random io.Reader
+	// Action은 Issue·IssuePolicy가 문서에 넣을 인자를 읽는 곳이다. nil이면 두 함수가 ErrNoActionDetail을 낸다.
+	Action ActionSource
 }
 
 // Signer는 서명 키를 쥐고 승인 문서를 만든다. 키 값은 출력·오류에 나오지 않는다.
@@ -57,6 +76,7 @@ type Signer struct {
 	sign   func(msg []byte) []byte // 비밀 키는 이 클로저 안에만 있어 구조체 복사·출력으로 새지 않는다
 	maxTTL int64
 	random io.Reader
+	action ActionSource
 }
 
 // New는 서명자를 만든다.
@@ -81,6 +101,7 @@ func New(cfg Config) (*Signer, error) {
 		sign:   func(msg []byte) []byte { return ed25519.Sign(key, msg) },
 		maxTTL: int64(cfg.MaxTTL / time.Second),
 		random: random,
+		action: cfg.Action,
 	}, nil
 }
 
@@ -121,45 +142,103 @@ func (s *Signer) signBytes(payload []byte) ([]byte, error) {
 
 // Sign은 필드 규칙을 확인한 뒤 payload에 서명한 봉투를 돌려준다. 검증기가 거부할 payload는 서명하지 않는다.
 func (s *Signer) Sign(p Payload) ([]byte, error) {
-	if err := p.validate(s.maxTTL); err != nil {
-		return nil, err
+	if bad := p.validate(s.maxTTL); bad != nil {
+		return nil, fmt.Errorf("%w: %s %s", ErrInvalidPayload, bad.field, bad.reason)
 	}
 	raw, err := p.marshal()
 	if err != nil {
 		return nil, fmt.Errorf("payload 직렬화 실패: %w", err)
 	}
-	return s.signBytes(raw)
+	env, err := s.signBytes(raw)
+	if err != nil {
+		return nil, fmt.Errorf("봉투 직렬화 실패: %w", err)
+	}
+	if len(env) > MaxEnvelopeBytes {
+		return nil, fmt.Errorf("%w: %d바이트", ErrEnvelopeTooLarge, len(env))
+	}
+	return env, nil
 }
 
-// Issue는 approval.Issuer 구현이다. 승인 수가 찬 제안에만 서명한다.
-// 거절됨·이미 실행됨(결과 기록까지 끝남)·만료·승인 수 부족이면 서명하지 않는다.
-func (s *Signer) Issue(rec approval.Record, now time.Time) ([]byte, error) {
-	p := rec.Proposal
+// signable은 제안 상태만 보고 서명할 수 없는 경우를 거른다.
+func signable(rec approval.Record, now time.Time) error {
 	switch {
 	case rec.Rejected:
-		return nil, fmt.Errorf("%w: 거절된 제안", ErrNotApproved)
+		return fmt.Errorf("%w: 거절된 제안", ErrNotApproved)
 	case rec.Finished:
-		return nil, fmt.Errorf("%w: 이미 처리된 제안", ErrNotApproved)
-	case !now.Before(p.ExpiresAt):
-		return nil, fmt.Errorf("%w: 기한 지남", ErrNotApproved)
-	case len(rec.Approvers) < max(p.Required, 1):
-		return nil, fmt.Errorf("%w: 승인 %d명, 필요 %d명", ErrNotApproved, len(rec.Approvers), max(p.Required, 1))
+		return fmt.Errorf("%w: 이미 처리된 제안", ErrNotApproved)
+	case !now.Before(rec.Proposal.ExpiresAt):
+		return fmt.Errorf("%w: 기한 지남", ErrNotApproved)
 	}
+	return nil
+}
+
+// Issue는 approval.Issuer 구현이다. 사람 승인 수가 찬 제안에만 서명한다.
+// 거절됨·이미 실행됨(결과 기록까지 끝남)·만료·승인 수 부족이면 서명하지 않는다.
+func (s *Signer) Issue(rec approval.Record, now time.Time) ([]byte, error) {
+	if err := signable(rec, now); err != nil {
+		return nil, err
+	}
+	if need := max(rec.Proposal.Required, 1); len(rec.Approvers) < need {
+		return nil, fmt.Errorf("%w: 승인 %d명, 필요 %d명", ErrNotApproved, len(rec.Approvers), need)
+	}
+	// 사람 ID로 정책 승인을 흉내 내는 경로를 막는다.
+	if hasPolicyApprover(rec.Approvers) {
+		return nil, fmt.Errorf("%w: approvers policy", ErrInvalidPayload)
+	}
+	detail, err := s.detail(rec)
+	if err != nil {
+		return nil, err
+	}
+	return s.issue(rec.Proposal, rec.Approvers, detail, now)
+}
+
+// IssuePolicy는 사람 승인 없이 정책 승인 문서를 발급한다. 승인자는 `policy:<action>@<version>` 하나다.
+// 언제 부를지는 게이트가 정한다. 허용 액션 밖이면 ErrInvalidPayload다.
+func (s *Signer) IssuePolicy(rec approval.Record, now time.Time) ([]byte, error) {
+	if err := signable(rec, now); err != nil {
+		return nil, err
+	}
+	if len(rec.Approvers) > 0 || rec.Proposal.Required >= 2 {
+		return nil, fmt.Errorf("%w: 사람 승인이 필요한 제안", ErrNotApproved)
+	}
+	detail, err := s.detail(rec)
+	if err != nil {
+		return nil, err
+	}
+	approvers := []string{PolicyApprover(rec.Proposal.Action, detail.TypeVersion)}
+	return s.issue(rec.Proposal, approvers, detail, now)
+}
+
+func (s *Signer) detail(rec approval.Record) (ActionDetail, error) {
+	if s.action == nil {
+		return ActionDetail{}, ErrNoActionDetail
+	}
+	d, err := s.action(rec)
+	if err != nil {
+		return ActionDetail{}, fmt.Errorf("%w: %w", ErrNoActionDetail, err)
+	}
+	return d, nil
+}
+
+func (s *Signer) issue(p approval.Proposal, approvers []string, d ActionDetail, now time.Time) ([]byte, error) {
 	nonce := make([]byte, 16)
 	if _, err := io.ReadFull(s.random, nonce); err != nil {
 		return nil, errors.New("nonce 생성 실패")
 	}
 	approvedAt := now.Unix()
 	return s.Sign(Payload{
-		ProposalID:  p.ID,
-		Action:      p.Action,
-		Target:      p.Target,
-		Reason:      p.Reason,
-		BoundSHA:    p.BoundSHA,
-		Approvers:   append([]string(nil), rec.Approvers...),
-		ApprovedAt:  approvedAt,
-		ExpiresAt:   min(p.ExpiresAt.Unix(), approvedAt+s.maxTTL),
-		Nonce:       hex.EncodeToString(nonce),
-		TraceParent: p.TraceParent,
+		ProposalID:        p.ID,
+		Action:            p.Action,
+		Target:            p.Target,
+		Reason:            p.Reason,
+		BoundSHA:          p.BoundSHA,
+		Approvers:         approvers,
+		ApprovedAt:        approvedAt,
+		ExpiresAt:         min(p.ExpiresAt.Unix(), approvedAt+s.maxTTL),
+		Nonce:             hex.EncodeToString(nonce),
+		TraceParent:       p.TraceParent,
+		ActionTypeVersion: d.TypeVersion,
+		Params:            d.Params,
+		Attachments:       d.Attachments,
 	})
 }

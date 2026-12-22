@@ -1,14 +1,18 @@
 package signature
 
 import (
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
+	"errors"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bot-loop/bot-approval/approval"
 )
 
 // 테스트 키는 RFC 8032 7.1 TEST 1의 공개 시험 키다. 실제 키가 아니다.
@@ -16,7 +20,15 @@ const (
 	testSeedHex = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
 	testPubHex  = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
 	testKeyID   = "bot-approval-test"
+	typeVersion = "0123456789abcdef"
 )
+
+func testDetail() ActionDetail {
+	return ActionDetail{
+		TypeVersion: typeVersion,
+		Params:      Params{StringParam("cidr", "203.0.113.10/32"), IntParam("ttl", 86400)},
+	}
+}
 
 func testSeed(t testing.TB) []byte {
 	t.Helper()
@@ -29,7 +41,10 @@ func testSeed(t testing.TB) []byte {
 
 func testSigner(t testing.TB, mutate ...func(*Config)) *Signer {
 	t.Helper()
-	cfg := Config{KeyID: testKeyID, Seed: testSeed(t), MaxTTL: 24 * time.Hour}
+	cfg := Config{
+		KeyID: testKeyID, Seed: testSeed(t), MaxTTL: 24 * time.Hour,
+		Action: func(approval.Record) (ActionDetail, error) { return testDetail(), nil },
+	}
 	for _, m := range mutate {
 		m(&cfg)
 	}
@@ -55,8 +70,8 @@ type wireEnvelope struct {
 	Sig     string `json:"sig"`
 }
 
-// 벡터 출처: bot-loop/bot-guard main cda16fa34689e50cd31930b4bfb9f1c61f8c5791
-// testdata/approval/v1/vectors.json 을 그대로 복사했다. 갱신하면 README의 SHA도 함께 바꾼다.
+// 벡터 출처: bot-loop/bot-guard main 92e71287272e7d8f507c6a4f56f780a71d3bcda3
+// testdata/approval/v2/vectors.json의 사본. 원본이 바뀌면 사본과 README의 커밋·SHA-256을 함께 바꾼다.
 func loadVectors(t *testing.T) []vector {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/vectors.json")
@@ -67,40 +82,54 @@ func loadVectors(t *testing.T) []vector {
 	if err := json.Unmarshal(raw, &vs); err != nil {
 		t.Fatal(err)
 	}
-	if len(vs) < 7 {
-		t.Fatalf("벡터가 %d개뿐", len(vs))
-	}
 	return vs
+}
+
+// vectorNames는 계약이 정한 벡터 31개다. 벡터를 빼거나 더하면 실패한다.
+var vectorNames = []string{
+	"정상 1명", "정상 2명", "params 정의 순서", "params 정수 경계", "문자열 이스케이프", "정책 승인과 첨부",
+	"필드 변조", "v1 접두사로 서명", "봉투 버전 1", "만료", "승인자 부족",
+	"payload 모르는 필드", "payload 필드 누락", "attachments 모르는 필드",
+	"params 중복 키", "params 소수", "params 지수", "params 음의 영", "params 불리언", "params null", "params 중첩",
+	"params 정수 범위 밖", "params i64 밖", "action_type_version 형식", "정책 승인 버전 불일치", "정책 승인 금지 액션",
+	"해석 불가 payload와 위조 서명", "봉투 모르는 필드", "봉투 배열", "payload 배열", "attachments 배열",
+}
+
+func findVector(t *testing.T, name string) vector {
+	t.Helper()
+	for _, v := range loadVectors(t) {
+		if v.Name == name {
+			return v
+		}
+	}
+	t.Fatalf("벡터 %q 없음", name)
+	return vector{}
+}
+
+func openVector(t *testing.T, v vector) (wireEnvelope, []byte) {
+	t.Helper()
+	var env wireEnvelope
+	if err := json.Unmarshal([]byte(v.Envelope), &env); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(env.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env, payload
 }
 
 // Rust 검증기와 같은 입력에서 Go가 바이트 단위로 같은 봉투·서명을 내는지 본다.
 func TestVectors_ByteForByte(t *testing.T) {
 	s := testSigner(t)
-	pub := ed25519.PublicKey(mustHex(t, testPubHex))
-	ok := 0
+	resigned, reissued := 0, 0
 	for _, v := range loadVectors(t) {
+		// 서명이 틀렸거나 봉투 형식 자체가 깨진 벡터는 다시 서명해 비교할 대상이 아니다.
+		if v.Expect == codeBadSignature || v.Expect == codeUnsupportedVersion || v.Expect == codeMalformedEnvelope {
+			continue
+		}
 		t.Run(v.Name, func(t *testing.T) {
-			var env wireEnvelope
-			if err := json.Unmarshal([]byte(v.Envelope), &env); err != nil {
-				t.Fatal(err)
-			}
-			payload, err := base64.RawURLEncoding.DecodeString(env.Payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sig, err := base64.RawURLEncoding.DecodeString(env.Sig)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// 서명이 유효해야 하는 벡터와 아닌 벡터가 기대대로 갈린다.
-			valid := ed25519.Verify(pub, append([]byte(Domain), payload...), sig)
-			if valid != (v.Expect != "bad_signature") {
-				t.Fatalf("서명 유효 %v, 기대 %q", valid, v.Expect)
-			}
-			if !valid {
-				return
-			}
-			// payload 바이트에 다시 서명하면 벡터의 봉투와 한 글자도 다르지 않다.
+			_, payload := openVector(t, v)
 			got, err := s.signBytes(payload)
 			if err != nil {
 				t.Fatal(err)
@@ -108,15 +137,13 @@ func TestVectors_ByteForByte(t *testing.T) {
 			if string(got) != v.Envelope {
 				t.Fatalf("봉투 불일치\n got: %s\nwant: %s", got, v.Envelope)
 			}
+			resigned++
 			if v.Expect != "ok" {
 				return
 			}
-			ok++
 			// 필드에서 payload를 만들어 서명해도 같은 봉투가 나온다(필드 순서·직렬화 포함).
-			var p Payload
-			dec := json.NewDecoder(strings.NewReader(string(payload)))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&p); err != nil {
+			p, err := parsePayload(payload)
+			if err != nil {
 				t.Fatal(err)
 			}
 			got, err = s.Sign(p)
@@ -126,10 +153,47 @@ func TestVectors_ByteForByte(t *testing.T) {
 			if string(got) != v.Envelope {
 				t.Fatalf("Payload에서 만든 봉투 불일치\n got: %s\nwant: %s", got, v.Envelope)
 			}
+			reissued++
 		})
 	}
-	if ok < 2 {
-		t.Fatalf("ok 벡터 %d개만 확인함", ok)
+	if resigned != 25 || reissued != 6 {
+		t.Fatalf("다시 서명 %d개, 다시 발급 %d개", resigned, reissued)
+	}
+}
+
+func TestVectors_VerifyCodes(t *testing.T) {
+	vs := loadVectors(t)
+	names := make([]string, len(vs))
+	for i, v := range vs {
+		names[i] = v.Name
+	}
+	want := slices.Clone(vectorNames)
+	slices.Sort(names)
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		t.Fatalf("벡터 이름이 계약과 다름\n got: %q\nwant: %q", names, want)
+	}
+	for _, v := range vs {
+		t.Run(v.Name, func(t *testing.T) {
+			ver := testVerifier(t, func(c *VerifierConfig) { c.MinApprovers = v.MinApprovers })
+			got, err := ver.Verify([]byte(v.Envelope), time.Unix(v.Now, 0))
+			code := "ok"
+			var verr *VerifyError
+			if errors.As(err, &verr) {
+				code = verr.Code
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if code != v.Expect {
+				t.Fatalf("%s, 기대 %s", code, v.Expect)
+			}
+			if err != nil && !reflect.DeepEqual(got, Verified{}) {
+				t.Fatalf("거부했는데 문서를 돌려줌: %+v", got)
+			}
+			if err == nil && (got.KeyID != testKeyID || got.Payload.ProposalID != "prop-0001") {
+				t.Fatalf("문서 %+v", got)
+			}
+		})
 	}
 }
 
