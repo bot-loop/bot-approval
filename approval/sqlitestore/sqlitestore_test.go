@@ -1,11 +1,13 @@
 package sqlitestore
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,7 +35,7 @@ func open(t *testing.T, path string) *Store {
 
 func TestStoreContract(t *testing.T) {
 	storetest.Run(t, func(t *testing.T) approval.Store {
-		return open(t, filepath.Join(t.TempDir(), "a.db"))
+		return storetest.Join(t, open(t, filepath.Join(t.TempDir(), "a.db")), storetest.NewContents())
 	})
 }
 
@@ -45,9 +47,10 @@ func prop(id string, required int) approval.Proposal {
 	}
 }
 
-// gateOn은 s로 게이트를 만들고, Run 호출 횟수를 runs에 센다.
-func gateOn(s *Store, runs *atomic.Int32) *approval.Gate {
-	g := approval.New(s, func() time.Time { return t0 })
+// gateOn은 s와 제안 원본 c로 게이트를 만들고, Run 호출 횟수를 runs에 센다.
+func gateOn(t *testing.T, s *Store, c *storetest.Contents, runs *atomic.Int32) *approval.Gate {
+	t.Helper()
+	g := approval.New(storetest.Join(t, s, c), func() time.Time { return t0 })
 	g.Register("block_ip", approval.Handler{
 		Approvers: func(string) bool { return true },
 		Run:       func(context.Context, string) error { runs.Add(1); return nil },
@@ -58,11 +61,12 @@ func gateOn(s *Store, runs *atomic.Int32) *approval.Gate {
 func TestRestart_ClaimedNotRerun(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.db")
 	var runs atomic.Int32
+	c := storetest.NewContents()
 	s1, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := gateOn(s1, &runs)
+	g := gateOn(t, s1, c, &runs)
 	if err := g.Propose(ctx, prop("p1", 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +77,7 @@ func TestRestart_ClaimedNotRerun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g2 := gateOn(open(t, path), &runs)
+	g2 := gateOn(t, open(t, path), c, &runs)
 	if _, err := g2.Approve(ctx, "p1", "lead-b", "abc"); !errors.Is(err, approval.ErrAlreadyExecuted) {
 		t.Fatalf("재시작 뒤 승인: %v", err)
 	}
@@ -88,7 +92,8 @@ func TestRestart_ClaimedButUnfinished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s1.Create(ctx, prop("p1", 1)); err != nil {
+	c := storetest.NewContents()
+	if err := storetest.Join(t, s1, c).Create(ctx, prop("p1", 1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, claimed, err := s1.AddApproval(ctx, "p1", "lead-a", t0); err != nil || !claimed {
@@ -99,7 +104,7 @@ func TestRestart_ClaimedButUnfinished(t *testing.T) {
 	}
 
 	var runs atomic.Int32
-	g := gateOn(open(t, path), &runs)
+	g := gateOn(t, open(t, path), c, &runs)
 	if _, err := g.Approve(ctx, "p1", "lead-b", "abc"); !errors.Is(err, approval.ErrAlreadyExecuted) {
 		t.Fatalf("선점만 된 제안: %v", err)
 	}
@@ -111,11 +116,12 @@ func TestRestart_ClaimedButUnfinished(t *testing.T) {
 func TestRestart_PendingKeepsApprovals(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.db")
 	var runs atomic.Int32
+	c := storetest.NewContents()
 	s1, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g1 := gateOn(s1, &runs)
+	g1 := gateOn(t, s1, c, &runs)
 	if err := g1.Propose(ctx, prop("p1", 2)); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +132,7 @@ func TestRestart_PendingKeepsApprovals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	g2 := gateOn(open(t, path), &runs)
+	g2 := gateOn(t, open(t, path), c, &runs)
 	if _, err := g2.Approve(ctx, "p1", "lead-a", "abc"); !errors.Is(err, approval.ErrDuplicateClick) {
 		t.Fatalf("같은 승인자: %v", err)
 	}
@@ -141,7 +147,7 @@ func TestRestart_PendingKeepsApprovals(t *testing.T) {
 func TestTwoConnections_ClaimOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.db")
 	stores := []*Store{open(t, path), open(t, path)}
-	if err := stores[0].Create(ctx, prop("p1", 1)); err != nil {
+	if err := storetest.Join(t, stores[0], storetest.NewContents()).Create(ctx, prop("p1", 1)); err != nil {
 		t.Fatal(err)
 	}
 	const n = 16
@@ -189,14 +195,14 @@ func TestSchema(t *testing.T) {
 	t.Run("새 파일", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "a.db")
 		open(t, path)
-		if v := userVersion(t, path); v != 2 {
+		if v := userVersion(t, path); v != 3 {
 			t.Fatalf("user_version %d", v)
 		}
 	})
 	t.Run("다시 열기", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "a.db")
 		s := open(t, path)
-		if err := s.Create(ctx, prop("p1", 1)); err != nil {
+		if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, prop("p1", 1)); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Close(); err != nil {
@@ -235,7 +241,7 @@ func TestSchema(t *testing.T) {
 	})
 	t.Run("Required 0", func(t *testing.T) {
 		s := open(t, filepath.Join(t.TempDir(), "a.db"))
-		if err := s.Create(ctx, prop("p1", 0)); err == nil {
+		if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, prop("p1", 0)); err == nil {
 			t.Fatal("Required 0을 받음")
 		}
 	})
@@ -274,18 +280,18 @@ func TestOpen_UpgradesVersion1(t *testing.T) {
 	}
 	s := open(t, path)
 	rec, err := s.Get(ctx, "old")
-	if err != nil || rec.Proposal.CardSHA256 != "" || len(rec.Approvers) != 1 {
+	if err != nil || rec.CardSHA256 != "" || len(rec.Approvers) != 1 {
 		t.Fatalf("기존 제안: %+v %v", rec, err)
 	}
-	if v := userVersion(t, path); v != 2 {
+	if v := userVersion(t, path); v != 3 {
 		t.Fatalf("user_version %d", v)
 	}
 	p := prop("p1", 1)
 	p.CardSHA256 = strings.Repeat("ab", 32)
-	if err := s.Create(ctx, p); err != nil {
+	if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := open(t, path).Get(ctx, "p1"); err != nil || got.Proposal.CardSHA256 != p.CardSHA256 {
+	if got, err := open(t, path).Get(ctx, "p1"); err != nil || got.CardSHA256 != p.CardSHA256 {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
@@ -294,14 +300,130 @@ func TestTimeRoundTrip(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "a.db"))
 	p := prop("p1", 1)
 	p.ExpiresAt = time.Date(2026, 12, 22, 10, 11, 12, 123456789, time.UTC)
-	if err := s.Create(ctx, p); err != nil {
+	if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	rec, err := s.Get(ctx, "p1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rec.Proposal.ExpiresAt.Equal(p.ExpiresAt) {
-		t.Fatalf("%v != %v", rec.Proposal.ExpiresAt, p.ExpiresAt)
+	if !rec.ExpiresAt.Equal(p.ExpiresAt) {
+		t.Fatalf("%v != %v", rec.ExpiresAt, p.ExpiresAt)
+	}
+}
+
+// v2Schema는 제안 내용 열이 있던 판 2 스키마다.
+const v2Schema = v1Schema + `
+ALTER TABLE proposals ADD COLUMN card_sha256 TEXT NOT NULL DEFAULT '';
+PRAGMA user_version = 2;
+`
+
+func TestOpen_UpgradesVersion2(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(v2Schema); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := open(t, path)
+	rec, err := s.Get(ctx, "old")
+	if err != nil || rec.ContentSHA256 != "" || len(rec.Approvers) != 1 {
+		t.Fatalf("기존 제안: %+v %v", rec, err)
+	}
+	if v := userVersion(t, path); v != 3 {
+		t.Fatalf("user_version %d", v)
+	}
+	stateColumnsOnly(t, path)
+	// 원본에 같은 내용이 있어도 해시를 저장하지 않은 옛 행은 승인되지 않는다.
+	c := storetest.NewContents()
+	c.Put(approval.Proposal{
+		ID: "old", Action: "block_ip", Target: "203.0.113.10", Reason: "rate", RequestedBy: "dev", BoundSHA: "abc",
+	})
+	var runs atomic.Int32
+	if _, err := gateOn(t, s, c, &runs).Approve(ctx, "old", "lead-b", "abc"); !errors.Is(err, approval.ErrProposalChanged) {
+		t.Fatalf("옛 행 승인: %v", err)
+	}
+	if rec, err := s.Get(ctx, "old"); err != nil || len(rec.Approvers) != 1 || runs.Load() != 0 {
+		t.Fatalf("옛 행이 바뀜: %+v %v, Run %d회", rec, err, runs.Load())
+	}
+}
+
+// stateColumnsOnly는 proposals 표에 상태 열만 있는지 본다.
+func stateColumnsOnly(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck // 테스트 보조
+	rows, err := db.Query("SELECT name FROM pragma_table_info('proposals')")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close() //nolint:errcheck // rows.Err가 반복 중 오류를 돌려줌
+	var got []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	want := []string{
+		"card_sha256", "claimed_at", "content_sha256", "created_at", "expires_at", "finished_at",
+		"id", "rejected_at", "rejected_by", "required", "run_err",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("열 %v", got)
+	}
+}
+
+func TestSchema_StateColumnsOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	open(t, path)
+	stateColumnsOnly(t, path)
+}
+
+func TestStore_KeepsNoContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	s := open(t, path)
+	p, marks := storetest.Marked(t0.Add(time.Hour))
+	g := approval.New(storetest.Join(t, s, storetest.NewContents()), func() time.Time { return t0 })
+	var runs atomic.Int32
+	g.Register(p.Action, approval.Handler{
+		Approvers: func(string) bool { return true },
+		Run:       func(context.Context, string) error { runs.Add(1); return nil },
+	})
+	if err := g.Propose(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := g.Approve(ctx, p.ID, "lead-a", p.BoundSHA); err != nil || !res.Executed {
+		t.Fatalf("승인: %+v %v", res, err)
+	}
+	// 연결을 연 채로 읽어야 -wal이 남아 있다.
+	var raw []byte
+	for _, f := range []string{path, path + "-wal"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, b...)
+	}
+	if !bytes.Contains(raw, []byte("lead-a")) {
+		t.Fatal("파일에서 승인자를 찾지 못함")
+	}
+	for _, m := range marks {
+		if bytes.Contains(raw, []byte(m)) {
+			t.Errorf("파일에 제안 내용이 있음: %s", m)
+		}
 	}
 }

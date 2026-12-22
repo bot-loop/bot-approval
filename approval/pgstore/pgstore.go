@@ -1,4 +1,4 @@
-// Package pgstore는 approval.Store를 Postgres로 구현한다. 선점이 DB에 남아 프로세스가 재시작돼도
+// Package pgstore는 approval.StateStore를 Postgres로 구현한다. 선점이 DB에 남아 프로세스가 재시작돼도
 // 다시 실행되지 않고, 프로세스가 여럿이어도 제안 행 잠금으로 선점은 한 번만 일어난다.
 //
 // 표는 저장소의 migrations/ SQL을 마이그레이션 역할로 먼저 적용해 만든다. 이 패키지는 DDL을 실행하지 않는다.
@@ -17,10 +17,10 @@ import (
 	"github.com/bot-loop/bot-approval/approval"
 )
 
-// Store는 Postgres에 제안 상태를 둔다.
+// Store는 Postgres에 승인 상태를 둔다. 제안 내용은 담지 않는다.
 type Store struct{ pool *pgxpool.Pool }
 
-var _ approval.Store = (*Store)(nil)
+var _ approval.StateStore = (*Store)(nil)
 
 // Open은 connString(URL 또는 key=value 형식)으로 연결 풀을 열고 표가 있는지 확인한다.
 func Open(ctx context.Context, connString string) (*Store, error) {
@@ -28,7 +28,7 @@ func Open(ctx context.Context, connString string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := pool.Exec(ctx, "SELECT p.card_sha256 FROM approval_proposals p, approval_approvers LIMIT 0"); err != nil {
+	if _, err := pool.Exec(ctx, "SELECT p.card_sha256, p.content_sha256 FROM approval_proposals p, approval_approvers LIMIT 0"); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("제안 표를 읽을 수 없음(연결과 migrations 적용 확인): %w", err)
 	}
@@ -56,12 +56,11 @@ func lock(ctx context.Context, tx pgx.Tx, id string) (required int, claimed, rej
 	return required, claimed, rejected, err
 }
 
-func (s *Store) Create(ctx context.Context, p approval.Proposal) error {
+func (s *Store) Create(ctx context.Context, st approval.State) error {
 	tag, err := s.pool.Exec(ctx, `INSERT INTO approval_proposals
-(id, action, target, reason, requested_by, bound_sha, expires_at, required, trace_parent, created_at, card_sha256)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING`,
-		p.ID, p.Action, p.Target, p.Reason, p.RequestedBy, p.BoundSHA,
-		p.ExpiresAt.UnixNano(), p.Required, p.TraceParent, time.Now().UnixNano(), p.CardSHA256)
+(id, expires_at, required, created_at, card_sha256, content_sha256)
+VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING`,
+		st.ID, st.ExpiresAt.UnixNano(), st.Required, time.Now().UnixNano(), st.CardSHA256, st.ContentSHA256)
 	if err != nil {
 		return err
 	}
@@ -71,25 +70,23 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING`,
 	return nil
 }
 
-// Get은 한 문장으로 읽어 제안 상태와 승인자 목록이 같은 시점의 값이 되게 한다.
-func (s *Store) Get(ctx context.Context, id string) (approval.Record, error) {
-	var rec approval.Record
+// Get은 한 문장으로 읽어 승인 상태와 승인자 목록이 같은 시점의 값이 되게 한다.
+func (s *Store) Get(ctx context.Context, id string) (approval.State, error) {
+	var st approval.State
 	var expires int64
-	p := &rec.Proposal
-	err := s.pool.QueryRow(ctx, `SELECT id, action, target, reason, requested_by, bound_sha,
-expires_at, required, trace_parent, rejected_by, rejected_at <> 0, claimed_at <> 0, finished_at <> 0, run_err, card_sha256,
+	err := s.pool.QueryRow(ctx, `SELECT id, expires_at, required, card_sha256, content_sha256,
+rejected_by, rejected_at <> 0, claimed_at <> 0, finished_at <> 0, run_err,
 ARRAY(SELECT approver FROM approval_approvers WHERE proposal_id = p.id ORDER BY seq)
-FROM approval_proposals p WHERE id=$1`, id).Scan(&p.ID, &p.Action, &p.Target, &p.Reason, &p.RequestedBy, &p.BoundSHA,
-		&expires, &p.Required, &p.TraceParent, &rec.RejectedBy, &rec.Rejected, &rec.Claimed, &rec.Finished, &rec.RunErr,
-		&p.CardSHA256, &rec.Approvers)
+FROM approval_proposals p WHERE id=$1`, id).Scan(&st.ID, &expires, &st.Required, &st.CardSHA256, &st.ContentSHA256,
+		&st.RejectedBy, &st.Rejected, &st.Claimed, &st.Finished, &st.RunErr, &st.Approvers)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return approval.Record{}, approval.ErrUnknownProposal
+		return approval.State{}, approval.ErrUnknownProposal
 	}
 	if err != nil {
-		return approval.Record{}, err
+		return approval.State{}, err
 	}
-	p.ExpiresAt = time.Unix(0, expires).UTC()
-	return rec, nil
+	st.ExpiresAt = time.Unix(0, expires).UTC()
+	return st, nil
 }
 
 func (s *Store) AddApproval(ctx context.Context, id, approver string, at time.Time) (int, bool, error) {

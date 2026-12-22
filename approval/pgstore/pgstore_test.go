@@ -3,13 +3,17 @@
 package pgstore
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/bot-loop/bot-approval/approval"
 	"github.com/bot-loop/bot-approval/approval/storetest"
@@ -139,7 +144,9 @@ func open(t *testing.T, dsn string) *Store {
 }
 
 func TestStoreContract(t *testing.T) {
-	storetest.Run(t, func(t *testing.T) approval.Store { return open(t, newDB(t)) })
+	storetest.Run(t, func(t *testing.T) approval.Store {
+		return storetest.Join(t, open(t, newDB(t)), storetest.NewContents())
+	})
 }
 
 func prop(id string, required int) approval.Proposal {
@@ -150,9 +157,10 @@ func prop(id string, required int) approval.Proposal {
 	}
 }
 
-// gateOn은 s로 게이트를 만들고, Run 호출 횟수를 runs에 센다.
-func gateOn(s *Store, runs *atomic.Int32) *approval.Gate {
-	g := approval.New(s, func() time.Time { return t0 })
+// gateOn은 s와 제안 원본 c로 게이트를 만들고, Run 호출 횟수를 runs에 센다.
+func gateOn(t *testing.T, s *Store, c *storetest.Contents, runs *atomic.Int32) *approval.Gate {
+	t.Helper()
+	g := approval.New(storetest.Join(t, s, c), func() time.Time { return t0 })
 	g.Register("block_ip", approval.Handler{
 		Approvers: func(string) bool { return true },
 		Run:       func(context.Context, string) error { runs.Add(1); return nil },
@@ -163,8 +171,9 @@ func gateOn(s *Store, runs *atomic.Int32) *approval.Gate {
 func TestRestart_ClaimedNotRerun(t *testing.T) {
 	dsn := newDB(t)
 	var runs atomic.Int32
+	c := storetest.NewContents()
 	s1 := open(t, dsn)
-	g := gateOn(s1, &runs)
+	g := gateOn(t, s1, c, &runs)
 	if err := g.Propose(ctx, prop("p1", 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +182,7 @@ func TestRestart_ClaimedNotRerun(t *testing.T) {
 	}
 	s1.Close()
 
-	g2 := gateOn(open(t, dsn), &runs)
+	g2 := gateOn(t, open(t, dsn), c, &runs)
 	if _, err := g2.Approve(ctx, "p1", "lead-b", "abc"); !errors.Is(err, approval.ErrAlreadyExecuted) {
 		t.Fatalf("재시작 뒤 승인: %v", err)
 	}
@@ -185,7 +194,8 @@ func TestRestart_ClaimedNotRerun(t *testing.T) {
 func TestRestart_ClaimedButUnfinished(t *testing.T) {
 	dsn := newDB(t)
 	s1 := open(t, dsn)
-	if err := s1.Create(ctx, prop("p1", 1)); err != nil {
+	c := storetest.NewContents()
+	if err := storetest.Join(t, s1, c).Create(ctx, prop("p1", 1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, claimed, err := s1.AddApproval(ctx, "p1", "lead-a", t0); err != nil || !claimed {
@@ -194,7 +204,7 @@ func TestRestart_ClaimedButUnfinished(t *testing.T) {
 	s1.Close() // Finish 없이 죽은 프로세스를 흉내 낸다
 
 	var runs atomic.Int32
-	g := gateOn(open(t, dsn), &runs)
+	g := gateOn(t, open(t, dsn), c, &runs)
 	if _, err := g.Approve(ctx, "p1", "lead-b", "abc"); !errors.Is(err, approval.ErrAlreadyExecuted) {
 		t.Fatalf("선점만 된 제안: %v", err)
 	}
@@ -206,8 +216,9 @@ func TestRestart_ClaimedButUnfinished(t *testing.T) {
 func TestRestart_PendingKeepsApprovals(t *testing.T) {
 	dsn := newDB(t)
 	var runs atomic.Int32
+	c := storetest.NewContents()
 	s1 := open(t, dsn)
-	g1 := gateOn(s1, &runs)
+	g1 := gateOn(t, s1, c, &runs)
 	if err := g1.Propose(ctx, prop("p1", 2)); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +227,7 @@ func TestRestart_PendingKeepsApprovals(t *testing.T) {
 	}
 	s1.Close()
 
-	g2 := gateOn(open(t, dsn), &runs)
+	g2 := gateOn(t, open(t, dsn), c, &runs)
 	if _, err := g2.Approve(ctx, "p1", "lead-a", "abc"); !errors.Is(err, approval.ErrDuplicateClick) {
 		t.Fatalf("같은 승인자: %v", err)
 	}
@@ -232,7 +243,8 @@ func TestRestart_PendingKeepsApprovals(t *testing.T) {
 func TestTwoPools_ClickRunsOnce(t *testing.T) {
 	dsn := newDB(t)
 	var runs atomic.Int32
-	gates := []*approval.Gate{gateOn(open(t, dsn), &runs), gateOn(open(t, dsn), &runs)}
+	c := storetest.NewContents()
+	gates := []*approval.Gate{gateOn(t, open(t, dsn), c, &runs), gateOn(t, open(t, dsn), c, &runs)}
 	if err := gates[0].Propose(ctx, prop("p1", 1)); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +336,7 @@ func TestOverlap_SecondApprovalWaits(t *testing.T) {
 		t.Run(fmt.Sprintf("required%d", required), func(t *testing.T) {
 			dsn := newDB(t)
 			s := open(t, dsn)
-			if err := s.Create(ctx, prop("p1", required)); err != nil {
+			if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, prop("p1", required)); err != nil {
 				t.Fatal(err)
 			}
 			gateVotes(t, dsn)
@@ -350,7 +362,7 @@ func TestOverlap_SecondApprovalWaits(t *testing.T) {
 func TestOverlap_RejectWaitsForClaim(t *testing.T) {
 	dsn := newDB(t)
 	s := open(t, dsn)
-	if err := s.Create(ctx, prop("p1", 1)); err != nil {
+	if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, prop("p1", 1)); err != nil {
 		t.Fatal(err)
 	}
 	gateVotes(t, dsn)
@@ -367,7 +379,7 @@ func TestOverlap_RejectWaitsForClaim(t *testing.T) {
 func TestOverlap_SerializableDefault(t *testing.T) {
 	dsn := newDB(t)
 	s := open(t, dsn+"&default_transaction_isolation=serializable")
-	if err := s.Create(ctx, prop("p1", 1)); err != nil {
+	if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, prop("p1", 1)); err != nil {
 		t.Fatal(err)
 	}
 	gateVotes(t, dsn)
@@ -382,7 +394,7 @@ func TestOverlap_SerializableDefault(t *testing.T) {
 
 func TestFinish_UnstorableErrorText(t *testing.T) {
 	s := open(t, newDB(t))
-	if err := s.Create(ctx, prop("p1", 1)); err != nil {
+	if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, prop("p1", 1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.AddApproval(ctx, "p1", "lead-a", t0); err != nil {
@@ -404,15 +416,15 @@ func TestTimeRoundTrip(t *testing.T) {
 	s := open(t, newDB(t))
 	p := prop("p1", 1)
 	p.ExpiresAt = time.Date(2026, 12, 22, 10, 11, 12, 123456789, time.UTC)
-	if err := s.Create(ctx, p); err != nil {
+	if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	rec, err := s.Get(ctx, "p1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rec.Proposal.ExpiresAt.Equal(p.ExpiresAt) {
-		t.Fatalf("%v != %v", rec.Proposal.ExpiresAt, p.ExpiresAt)
+	if !rec.ExpiresAt.Equal(p.ExpiresAt) {
+		t.Fatalf("%v != %v", rec.ExpiresAt, p.ExpiresAt)
 	}
 }
 
@@ -447,7 +459,236 @@ func TestOpen_WithoutCardColumn(t *testing.T) {
 
 func TestSchema_RequiredZero(t *testing.T) {
 	s := open(t, newDB(t))
-	if err := s.Create(ctx, prop("p1", 0)); err == nil {
+	if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, prop("p1", 0)); err == nil {
 		t.Fatal("Required 0을 받음")
+	}
+}
+
+func apply(t *testing.T, dsn string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		sql, err := os.ReadFile("../../migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec1(t, dsn, string(sql))
+	}
+}
+
+// 0003이 빠진 DB에서는 시작하지 않는다.
+func TestOpen_WithoutContentHash(t *testing.T) {
+	dsn := emptyDB(t)
+	apply(t, dsn, "0001_approval_proposals.sql", "0002_approval_card.sql")
+	s, err := Open(ctx, dsn)
+	if err == nil {
+		s.Close()
+		t.Fatal("content_sha256 열 없는 DB를 받음")
+	}
+	if !strings.Contains(err.Error(), "migrations") {
+		t.Fatalf("오류 %v", err)
+	}
+}
+
+// 0003만 적용한 DB에서 새 코드가 돌고, 0003 전에 만든 제안은 0004 뒤에도 승인되지 않는다.
+func TestMigrations_OldRowIsRefused(t *testing.T) {
+	dsn := emptyDB(t)
+	apply(t, dsn, "0001_approval_proposals.sql", "0002_approval_card.sql")
+	old := prop("old", 1)
+	exec1(t, dsn, fmt.Sprintf(`INSERT INTO approval_proposals
+(id, action, target, reason, requested_by, bound_sha, expires_at, required, trace_parent, created_at)
+VALUES ('old', '%s', '%s', '%s', '%s', '%s', %d, 1, '%s', 1)`,
+		old.Action, old.Target, old.Reason, old.RequestedBy, old.BoundSHA, old.ExpiresAt.UnixNano(), old.TraceParent))
+	apply(t, dsn, "0003_approval_content_hash.sql")
+
+	s := open(t, dsn)
+	c := storetest.NewContents()
+	c.Put(old) // 원본에 같은 내용이 있어도 해시를 저장하지 않은 행은 승인되지 않는다
+	var runs atomic.Int32
+	g := gateOn(t, s, c, &runs)
+	if err := g.Propose(ctx, prop("new", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := g.Approve(ctx, "new", "lead-a", "abc"); err != nil || !res.Executed {
+		t.Fatalf("0003만 적용한 DB의 승인: %+v %v", res, err)
+	}
+	apply(t, dsn, "0004_drop_proposal_content.sql")
+	if _, err := g.Approve(ctx, "old", "lead-a", "abc"); !errors.Is(err, approval.ErrProposalChanged) {
+		t.Fatalf("옛 행 승인: %v", err)
+	}
+	if rec, err := s.Get(ctx, "old"); err != nil || len(rec.Approvers) != 0 || rec.Claimed || runs.Load() != 1 {
+		t.Fatalf("옛 행이 바뀜: %+v %v, Run %d회", rec, err, runs.Load())
+	}
+}
+
+// query는 글자 한 열짜리 질의의 결과를 모은다.
+func query(t *testing.T, dsn, sql string) []string {
+	t.Helper()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx) //nolint:errcheck // 테스트 보조
+	rows, err := conn.Query(ctx, sql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestSchema_StateColumnsOnly(t *testing.T) {
+	got := query(t, newDB(t), `SELECT column_name::text FROM information_schema.columns
+WHERE table_name = 'approval_proposals'`)
+	slices.Sort(got)
+	want := []string{
+		"card_sha256", "claimed_at", "content_sha256", "created_at", "expires_at", "finished_at",
+		"id", "rejected_at", "rejected_by", "required", "run_err",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("열 %v", got)
+	}
+}
+
+func TestStore_KeepsNoContent(t *testing.T) {
+	dsn := newDB(t)
+	p, marks := storetest.Marked(t0.Add(time.Hour))
+	g := approval.New(storetest.Join(t, open(t, dsn), storetest.NewContents()), func() time.Time { return t0 })
+	var runs atomic.Int32
+	g.Register(p.Action, approval.Handler{
+		Approvers: func(string) bool { return true },
+		Run:       func(context.Context, string) error { runs.Add(1); return nil },
+	})
+	if err := g.Propose(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := g.Approve(ctx, p.ID, "lead-a", p.BoundSHA); err != nil || !res.Executed {
+		t.Fatalf("승인: %+v %v", res, err)
+	}
+	rows := query(t, dsn, `SELECT row_to_json(p)::text FROM approval_proposals p
+UNION ALL SELECT row_to_json(a)::text FROM approval_approvers a`)
+	if len(rows) != 2 {
+		t.Fatalf("행 %d개", len(rows))
+	}
+	for _, row := range rows {
+		for _, m := range marks {
+			if strings.Contains(row, m) {
+				t.Errorf("행에 제안 내용이 있음: %s", row)
+			}
+		}
+	}
+}
+
+// failCommit은 승인 행 삽입은 성공하고 COMMIT이 오류로 끝나게 한다.
+func failCommit(t *testing.T, dsn string) {
+	t.Helper()
+	exec1(t, dsn, `CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql
+AS 'BEGIN RAISE EXCEPTION ''commit refused''; END';
+CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON approval_approvers
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_commit()`)
+}
+
+func TestCommitRejected_NotRun(t *testing.T) {
+	dsn := newDB(t)
+	var runs atomic.Int32
+	g := gateOn(t, open(t, dsn), storetest.NewContents(), &runs)
+	if err := g.Propose(ctx, prop("p1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	failCommit(t, dsn)
+	res, err := g.Approve(ctx, "p1", "lead-a", "abc")
+	if runs.Load() != 0 {
+		t.Fatalf("Run %d회", runs.Load())
+	}
+	if err == nil || !strings.Contains(err.Error(), "commit refused") || res.Executed {
+		t.Fatalf("커밋 거부: %+v %v", res, err)
+	}
+	exec1(t, dsn, "DROP TRIGGER fail_commit ON approval_approvers")
+	if res, err := g.Approve(ctx, "p1", "lead-a", "abc"); err != nil || !res.Executed || runs.Load() != 1 {
+		t.Fatalf("다시 누름: %+v %v, Run %d회", res, err, runs.Load())
+	}
+}
+
+func TestCommitRejected_ReportsNotClaimed(t *testing.T) {
+	dsn := newDB(t)
+	s := open(t, dsn)
+	if err := storetest.Join(t, s, storetest.NewContents()).Create(ctx, prop("p1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	failCommit(t, dsn)
+	_, claimed, err := s.AddApproval(ctx, "p1", "lead-a", t0)
+	if err == nil || claimed {
+		t.Fatalf("claimed=%v %v", claimed, err)
+	}
+}
+
+// lostReply는 첫 commit의 서버 응답을 받은 뒤 연결을 끊는다. 서버는 커밋했고 클라이언트는 모른다.
+type lostReply struct {
+	net.Conn
+	used *atomic.Bool // 한 번만 끊는다
+	drop atomic.Bool
+}
+
+func (c *lostReply) Write(b []byte) (int, error) {
+	if bytes.Contains(b, []byte("commit\x00")) && c.used.CompareAndSwap(false, true) {
+		c.drop.Store(true)
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *lostReply) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if c.drop.Load() {
+		return 0, errors.Join(io.ErrUnexpectedEOF, c.Close())
+	}
+	return n, err
+}
+
+func TestCommitReplyLost_NotRun(t *testing.T) {
+	dsn := newDB(t)
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var used atomic.Bool
+	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &lostReply{Conn: conn, used: &used}, nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	var runs atomic.Int32
+	c := storetest.NewContents()
+	g := gateOn(t, &Store{pool: pool}, c, &runs)
+	if err := g.Propose(ctx, prop("p1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := g.Approve(ctx, "p1", "lead-a", "abc")
+	if runs.Load() != 0 {
+		t.Fatalf("Run %d회", runs.Load())
+	}
+	// pgx는 끊긴 원인 대신 "conn closed"를 돌려줄 수 있어, 주입이 일어났는지는 used로 본다.
+	if err == nil || !used.Load() || res.Executed {
+		t.Fatalf("응답 유실: %+v %v, 끊음=%v", res, err, used.Load())
+	}
+	s := open(t, dsn)
+	rec, err := s.Get(ctx, "p1")
+	if err != nil || !rec.Claimed || rec.Finished {
+		t.Fatalf("상태: %+v %v", rec, err)
+	}
+	if _, err := gateOn(t, s, c, &runs).Approve(ctx, "p1", "lead-b", "abc"); !errors.Is(err, approval.ErrAlreadyExecuted) {
+		t.Fatalf("다음 클릭: %v", err)
+	}
+	if runs.Load() != 0 {
+		t.Fatalf("Run %d회", runs.Load())
 	}
 }

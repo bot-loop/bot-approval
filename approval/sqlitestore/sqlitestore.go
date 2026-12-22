@@ -1,4 +1,4 @@
-// Package sqlitestore는 approval.Store를 SQLite 파일로 구현한다. 프로세스가 재시작돼도
+// Package sqlitestore는 approval.StateStore를 SQLite 파일로 구현한다. 프로세스가 재시작돼도
 // 선점한 제안이 다시 실행되지 않고, 같은 파일을 여는 연결이 여럿이어도 선점은 한 번만 일어난다.
 package sqlitestore
 
@@ -15,26 +15,21 @@ import (
 	"github.com/bot-loop/bot-approval/approval"
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 const schema = `
 CREATE TABLE IF NOT EXISTS proposals (
     id            TEXT PRIMARY KEY,
-    action        TEXT    NOT NULL,
-    target        TEXT    NOT NULL,
-    reason        TEXT    NOT NULL,
-    requested_by  TEXT    NOT NULL,
-    bound_sha     TEXT    NOT NULL,
     expires_at    INTEGER NOT NULL,
     required      INTEGER NOT NULL CHECK (required >= 1),
-    trace_parent  TEXT    NOT NULL,
     created_at    INTEGER NOT NULL,
     rejected_by   TEXT    NOT NULL DEFAULT '',
     rejected_at   INTEGER NOT NULL DEFAULT 0,
     claimed_at    INTEGER NOT NULL DEFAULT 0,
     finished_at   INTEGER NOT NULL DEFAULT 0,
     run_err       TEXT    NOT NULL DEFAULT '',
-    card_sha256   TEXT    NOT NULL DEFAULT ''
+    card_sha256   TEXT    NOT NULL DEFAULT '',
+    content_sha256 TEXT   NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS approvals (
     proposal_id TEXT    NOT NULL REFERENCES proposals(id),
@@ -43,7 +38,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     seq         INTEGER NOT NULL,
     PRIMARY KEY (proposal_id, approver)
 );
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 `
 
 // upgradeV1은 판 1 파일에 카드 해시 열을 더한다. 그 전에 만든 제안은 해시가 비어 있어 서명되지 않는다.
@@ -52,10 +47,22 @@ ALTER TABLE proposals ADD COLUMN card_sha256 TEXT NOT NULL DEFAULT '';
 PRAGMA user_version = 2;
 `
 
-// Store는 SQLite 파일에 제안 상태를 둔다.
+// upgradeV2는 판 2 파일에서 제안 내용 열을 지우고 내용 해시 열을 더한다. 그 전에 만든 제안은 해시가 비어 있어 승인되지 않는다.
+const upgradeV2 = `
+ALTER TABLE proposals ADD COLUMN content_sha256 TEXT NOT NULL DEFAULT '';
+ALTER TABLE proposals DROP COLUMN action;
+ALTER TABLE proposals DROP COLUMN target;
+ALTER TABLE proposals DROP COLUMN reason;
+ALTER TABLE proposals DROP COLUMN requested_by;
+ALTER TABLE proposals DROP COLUMN bound_sha;
+ALTER TABLE proposals DROP COLUMN trace_parent;
+PRAGMA user_version = 3;
+`
+
+// Store는 SQLite 파일에 승인 상태를 둔다. 제안 내용은 담지 않는다.
 type Store struct{ db *sql.DB }
 
-var _ approval.Store = (*Store)(nil)
+var _ approval.StateStore = (*Store)(nil)
 
 // Open은 path의 SQLite 파일을 열고 스키마를 준비한다.
 // _pragma 값은 SQL로 실행되므로 DSN은 상수 형식으로만 만들고 경로의 ?와 #는 거부한다.
@@ -93,7 +100,11 @@ func (s *Store) prepare(ctx context.Context) error {
 			return err
 		}
 	case 1:
-		if _, err := tx.ExecContext(ctx, upgradeV1); err != nil {
+		if _, err := tx.ExecContext(ctx, upgradeV1+upgradeV2); err != nil {
+			return err
+		}
+	case 2:
+		if _, err := tx.ExecContext(ctx, upgradeV2); err != nil {
 			return err
 		}
 	case schemaVersion:
@@ -123,10 +134,10 @@ func (s *Store) inTx(ctx context.Context, f func(tx *sql.Tx) error) error {
 
 // Create는 같은 트랜잭션에서 ID를 먼저 조회한다. 즉시 잠금이라 조회와 삽입 사이에 경쟁이 없어,
 // 드라이버 오류 코드에 기대지 않고 중복을 가릴 수 있다.
-func (s *Store) Create(ctx context.Context, p approval.Proposal) error {
+func (s *Store) Create(ctx context.Context, st approval.State) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		var one int
-		err := tx.QueryRowContext(ctx, "SELECT 1 FROM proposals WHERE id=?", p.ID).Scan(&one)
+		err := tx.QueryRowContext(ctx, "SELECT 1 FROM proposals WHERE id=?", st.ID).Scan(&one)
 		switch {
 		case err == nil:
 			return approval.ErrDuplicateProposal
@@ -134,33 +145,31 @@ func (s *Store) Create(ctx context.Context, p approval.Proposal) error {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO proposals
-(id, action, target, reason, requested_by, bound_sha, expires_at, required, trace_parent, created_at, card_sha256)
-VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-			p.ID, p.Action, p.Target, p.Reason, p.RequestedBy, p.BoundSHA,
-			p.ExpiresAt.UnixNano(), p.Required, p.TraceParent, time.Now().UnixNano(), p.CardSHA256)
+(id, expires_at, required, created_at, card_sha256, content_sha256)
+VALUES (?,?,?,?,?,?)`,
+			st.ID, st.ExpiresAt.UnixNano(), st.Required, time.Now().UnixNano(), st.CardSHA256, st.ContentSHA256)
 		return err
 	})
 }
 
-func (s *Store) Get(ctx context.Context, id string) (approval.Record, error) {
-	var rec approval.Record
+func (s *Store) Get(ctx context.Context, id string) (approval.State, error) {
+	var st approval.State
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		var expires, rejectedAt, claimedAt, finishedAt int64
-		p := &rec.Proposal
-		err := tx.QueryRowContext(ctx, `SELECT id, action, target, reason, requested_by, bound_sha,
-expires_at, required, trace_parent, rejected_by, rejected_at, claimed_at, finished_at, run_err, card_sha256
-FROM proposals WHERE id=?`, id).Scan(&p.ID, &p.Action, &p.Target, &p.Reason, &p.RequestedBy, &p.BoundSHA,
-			&expires, &p.Required, &p.TraceParent, &rec.RejectedBy, &rejectedAt, &claimedAt, &finishedAt, &rec.RunErr, &p.CardSHA256)
+		err := tx.QueryRowContext(ctx, `SELECT id, expires_at, required, card_sha256, content_sha256,
+rejected_by, rejected_at, claimed_at, finished_at, run_err
+FROM proposals WHERE id=?`, id).Scan(&st.ID, &expires, &st.Required, &st.CardSHA256, &st.ContentSHA256,
+			&st.RejectedBy, &rejectedAt, &claimedAt, &finishedAt, &st.RunErr)
 		if errors.Is(err, sql.ErrNoRows) {
 			return approval.ErrUnknownProposal
 		}
 		if err != nil {
 			return err
 		}
-		p.ExpiresAt = fromNano(expires)
-		rec.Rejected = rejectedAt != 0
-		rec.Claimed = claimedAt != 0
-		rec.Finished = finishedAt != 0
+		st.ExpiresAt = fromNano(expires)
+		st.Rejected = rejectedAt != 0
+		st.Claimed = claimedAt != 0
+		st.Finished = finishedAt != 0
 
 		rows, err := tx.QueryContext(ctx, "SELECT approver FROM approvals WHERE proposal_id=? ORDER BY seq", id)
 		if err != nil {
@@ -172,14 +181,14 @@ FROM proposals WHERE id=?`, id).Scan(&p.ID, &p.Action, &p.Target, &p.Reason, &p.
 			if err := rows.Scan(&who); err != nil {
 				return err
 			}
-			rec.Approvers = append(rec.Approvers, who)
+			st.Approvers = append(st.Approvers, who)
 		}
 		return rows.Err()
 	})
 	if err != nil {
-		return approval.Record{}, err
+		return approval.State{}, err
 	}
-	return rec, nil
+	return st, nil
 }
 
 func (s *Store) AddApproval(ctx context.Context, id, approver string, at time.Time) (int, bool, error) {
