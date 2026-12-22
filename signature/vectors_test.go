@@ -70,9 +70,8 @@ type wireEnvelope struct {
 	Sig     string `json:"sig"`
 }
 
-// 벡터 출처: bot-loop/bot-guard 04e23b3108dc6fcd009b2ff689035a5b7b8ab70b(PR #27)
-// docs/design/tasks/bg-v2.md 부록. 원본 testdata/approval/v2/vectors.json이 main에 들어오면
-// 그 사본으로 바꾸고 이 SHA와 README의 SHA를 함께 바꾼다.
+// 벡터 출처: bot-loop/bot-guard main 92e71287272e7d8f507c6a4f56f780a71d3bcda3
+// testdata/approval/v2/vectors.json의 사본. 원본이 바뀌면 사본과 README의 커밋·SHA-256을 함께 바꾼다.
 func loadVectors(t *testing.T) []vector {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/vectors.json")
