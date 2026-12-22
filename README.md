@@ -16,7 +16,7 @@
 
 ## 아직 없는 것
 
-- Slack·메신저 콜백 서명 검증, 3초 응답, `event_id` 중복 제거.
+- 飞书 카드 콜백, Slack Events API(`event_id`), 카드 만들기·보내기, 결과 알림(`Worker.Report` 자리만 있음).
 - 실제 차단 장치(게이트웨이, WAF 등) 연동, 만료 지난 항목 청소와 해제, 배포 승인·이슈 생성 핸들러.
 - 실행 결과를 `bot-record` 형식으로 남기는 부분.
 
@@ -41,10 +41,24 @@ h, err := ipblock.New(ipblock.Config{
 gate.Register("block_ip", h)
 ```
 
+## Slack 버튼 콜백
+
+`slackcb.NewHandler`가 Slack 버튼(block_actions) 콜백을 받는다. 콜백은 신뢰하지 않는 입력이라 순서대로 거른다. 핸들러는 게이트를 부르지 않고, 3초 안에 200을 답한 뒤 `Job`을 큐에 넣는다. 작업자(`slackcb.Worker`)가 큐에서 꺼내 `Gate.Approve`·`Gate.Reject`를 부른다.
+
+1. 서명 검증: `X-Slack-Signature`(HMAC-SHA256, `v0:<시각>:<원본 본문>`)를 상수 시간으로 비교하고, `X-Slack-Request-Timestamp`가 5분 넘게 어긋나면 거부한다. 응답은 401, 상태 코드만 쓴다.
+2. 형식 검사: 본문 64KiB 제한, 버튼 하나, 규약 밖 `action_id`·값 길이 거부(400).
+3. 사용자 확인: `Config.Users`가 Slack 사용자를 게이트가 쓰는 사람 ID로 바꾼다. 모르는 사용자는 403. 제안의 `RequestedBy`와 같은 이름 공간이어야 자기 승인 금지가 동작한다.
+4. 중복 제거: `api_app_id/팀/사용자/action_id/action_ts`를 키로 한 번만 큐에 넣는다. 큐가 꽉 차면 표시를 지우고 503을 돌려, Slack 재시도가 다시 처리되게 한다.
+
+버튼 규약은 `action_id`가 `approval.approve` 또는 `approval.reject`, `value`가 제안 ID(1~128바이트)다. 카드 만들기와 보내기는 아직 없다.
+
+`MemDeduper`는 프로세스 안에서만 기억한다. 재시작하면 표시가 사라지지만, 같은 클릭이 다시 와도 게이트가 `ErrDuplicateClick`·`ErrAlreadyExecuted`로 막는다. 이 경로에는 변경 실행 권한이 없고, 실행은 게이트의 핸들러만 한다.
+
 ## 검증
 
 ```sh
 gofmt -l .
 go vet ./...
-go test ./...
+golangci-lint run
+go test -race ./...
 ```
