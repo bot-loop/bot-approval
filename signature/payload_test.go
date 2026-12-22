@@ -15,6 +15,7 @@ func validPayload() Payload {
 		Nonce:             "00112233445566778899aabbccddeeff",
 		TraceParent:       "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
 		ActionTypeVersion: typeVersion,
+		CardTemplate:      CardTemplate, CardSHA256: strings.Repeat("ab", 32),
 	}
 }
 
@@ -59,6 +60,9 @@ func TestSign_RejectsInvalidPayload(t *testing.T) {
 		{"params 문자열 8193바이트", "params", "length", func(p *Payload) { p.Params = Params{StringParam("a", strings.Repeat("x", 8193))} }},
 		{"params UTF-8 아님", "params", "length", func(p *Payload) { p.Params = Params{StringParam("a", "a\xffb")} }},
 		{"params 정수 상한 밖", "params", "int_range", func(p *Payload) { p.Params = Params{IntParam("a", 1<<53)} }},
+		{"card_template 2", "card_template", "unsupported", func(p *Payload) { p.CardTemplate = 2 }},
+		{"card_sha256 없음", "card_sha256", "format", func(p *Payload) { p.CardSHA256 = "" }},
+		{"card_sha256 대문자", "card_sha256", "format", func(p *Payload) { p.CardSHA256 = strings.Repeat("AB", 32) }},
 		{"params 정수 하한 밖", "params", "int_range", func(p *Payload) { p.Params = Params{IntParam("a", -(1 << 53))} }},
 		{"첨부 9개", "attachments", "count", func(p *Payload) { p.Attachments = manyAttachments(9) }},
 		{"첨부 이름에 경로", "attachments", "name", func(p *Payload) { p.Attachments = manyAttachments(1); p.Attachments[0].Name = "a/b" }},
@@ -166,7 +170,7 @@ func TestMarshal_NoHTMLEscape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"reason":"a<b>&c"`) || !strings.HasSuffix(string(raw), `"params":{},"attachments":[]}`) {
+	if !strings.Contains(string(raw), `"reason":"a<b>&c"`) || !strings.HasSuffix(string(raw), `"params":{},"attachments":[],"card_template":1,"card_sha256":"abababababababababababababababababababababababababababababababab"}`) {
 		t.Fatalf("직렬화 형태가 다름: %s", raw)
 	}
 }

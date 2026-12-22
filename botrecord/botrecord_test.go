@@ -253,6 +253,9 @@ func TestToRun(t *testing.T) {
 		{"refused self", approval.Event{Kind: approval.EventRefused, Actor: "dev", Err: approval.ErrSelfApproval},
 			map[string]string{"bot.approval_status": "pending", "bot.category": "refused", "bot.refusal": "self_approval"},
 			[]string{"bot.approved_by"}},
+		{"refused card", approval.Event{Kind: approval.EventRefused, Actor: "lead-a", Err: approval.ErrCardMismatch},
+			map[string]string{"bot.approval_status": "pending", "bot.category": "refused", "bot.refusal": "card_mismatch"},
+			[]string{"bot.approved_by"}},
 		{"refused other", approval.Event{Kind: approval.EventRefused, Actor: "x", Err: errors.New("?")},
 			map[string]string{"bot.refusal": "other"}, nil},
 	}

@@ -83,6 +83,7 @@ var refusalCodes = []struct {
 	{approval.ErrDuplicateClick, "duplicate_click"},
 	{approval.ErrAlreadyExecuted, "already_executed"},
 	{approval.ErrRejected, "rejected"},
+	{approval.ErrCardMismatch, "card_mismatch"},
 }
 
 func refusalCode(err error) string {

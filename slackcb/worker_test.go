@@ -3,6 +3,7 @@ package slackcb
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ func newWEnv(t *testing.T, boundSHA string) *wenv {
 		Run:       func(context.Context, string) error { e.runs++; return nil },
 	})
 	if err := e.g.Propose(bg, approval.Proposal{
-		ID: "p1", Action: "block_ip", Target: "203.0.113.10", RequestedBy: "dev",
+		ID: "p1", Action: "block_ip", Target: "203.0.113.10", RequestedBy: "dev", CardSHA256: testCard,
 		BoundSHA: boundSHA, ExpiresAt: t0.Add(time.Hour), Required: 1,
 	}); err != nil {
 		t.Fatal(err)
@@ -33,7 +34,7 @@ func newWEnv(t *testing.T, boundSHA string) *wenv {
 }
 
 func job(d Decision, approver string) Job {
-	return Job{Click: Click{ProposalID: "p1", Decision: d}, Approver: approver, ReceivedAt: t0}
+	return Job{Click: Click{ProposalID: "p1", CardSHA256: testCard, Decision: d}, Approver: approver, ReceivedAt: t0}
 }
 
 func TestWorker_Approve(t *testing.T) {
@@ -84,6 +85,17 @@ func TestWorker_SelfApproval(t *testing.T) {
 	w := &Worker{Gate: e.g}
 	if _, err := w.Handle(bg, job(Approve, "dev")); !errors.Is(err, approval.ErrSelfApproval) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// 게이트에는 저장한 해시가 아니라 누른 버튼의 해시가 간다.
+func TestWorker_PassesClickedCardHash(t *testing.T) {
+	e := newWEnv(t, "")
+	w := &Worker{Gate: e.g}
+	j := job(Approve, "lead")
+	j.Click.CardSHA256 = strings.Repeat("cd", 32)
+	if _, err := w.Handle(bg, j); !errors.Is(err, approval.ErrCardMismatch) || e.runs != 0 {
+		t.Fatalf("%v runs=%d", err, e.runs)
 	}
 }
 

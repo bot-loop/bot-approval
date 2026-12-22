@@ -25,6 +25,8 @@ type Payload struct {
 	ActionTypeVersion string       `json:"action_type_version"`
 	Params            Params       `json:"params"`
 	Attachments       []Attachment `json:"attachments"`
+	CardTemplate      int64        `json:"card_template"`
+	CardSHA256        string       `json:"card_sha256"`
 }
 
 // ErrInvalidPayload는 검증기가 거부할 payload라서 서명하지 않았다는 오류다.
@@ -34,6 +36,8 @@ var ErrInvalidPayload = errors.New("승인 문서 필드 규칙 위반")
 const (
 	maxParams          = 32
 	maxParamString     = 8192
+	maxListItems       = 32
+	maxListItemBytes   = 1024
 	maxSafeInt         = 1<<53 - 1 // RFC 8259 6절의 상호 운용 범위
 	maxAttachments     = 8
 	maxAttachmentBytes = 1 << 20
@@ -102,6 +106,12 @@ func (p Payload) validate(maxTTLSecs int64) *violation {
 	if v := validateAttachments(p.Attachments); v != nil {
 		return v
 	}
+	switch {
+	case p.CardTemplate != CardTemplate:
+		return &violation{"card_template", "unsupported"}
+	case !isHex(p.CardSHA256, 64):
+		return &violation{"card_sha256", "format"}
+	}
 	if !p.policyAllowed() {
 		return &violation{"approvers", "policy"}
 	}
@@ -119,12 +129,33 @@ func (ps Params) validate() *violation {
 			return &violation{"params", "name"}
 		case seen[p.name]:
 			return &violation{"params", "duplicate"}
+		case p.isList:
+			if v := validateList(p.list); v != nil {
+				return v
+			}
 		case !p.isInt && (len(p.str) > maxParamString || !utf8.ValidString(p.str)):
 			return &violation{"params", "length"}
 		case p.isInt && (p.num < -maxSafeInt || p.num > maxSafeInt):
 			return &violation{"params", "int_range"}
 		}
 		seen[p.name] = true
+	}
+	return nil
+}
+
+func validateList(items []string) *violation {
+	if len(items) == 0 || len(items) > maxListItems {
+		return &violation{"params", "list_count"}
+	}
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		switch {
+		case item == "" || len(item) > maxListItemBytes || hasControl(item):
+			return &violation{"params", "list_item"}
+		case seen[item]:
+			return &violation{"params", "list_duplicate"}
+		}
+		seen[item] = true
 	}
 	return nil
 }

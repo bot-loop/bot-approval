@@ -30,7 +30,7 @@
 
 ## 아직 없는 것
 
-- Slack Events API(`event_id`), 카드 생성·전송, 결과 알림(`Worker.Report` 훅만 있음)
+- Slack Events API(`event_id`), 카드 전송, 결과 알림(`Worker.Report` 훅만 있음)
 - 실제 차단 장치 연동, 만료 지난 항목 청소와 해제, 배포 승인·이슈 생성 실행: `bot-guard` 실행기 담당
 
 ## 저장소
@@ -39,6 +39,7 @@
 
 - 구현: 메모리(`approval.NewMemStore`), SQLite(`approval/sqlitestore`), Postgres(`approval/pgstore`)
 - SQLite와 Postgres는 재시작 뒤에도 선점한 제안을 다시 실행하지 않는다
+- SQLite 판 1 파일은 `Open`이 `card_sha256` 열을 더한다. 열이 생기기 전 제안은 서명되지 않는다
 
 ```go
 store, err := sqlitestore.Open("/var/lib/bot-approval/approval.db")
@@ -47,7 +48,7 @@ gate := approval.New(store, nil)
 
 Postgres는 여러 프로세스가 같은 상태를 쓸 때 고른다.
 
-- 표는 `migrations/`의 SQL을 마이그레이션 역할로 먼저 적용한다. 서비스는 DDL을 실행하지 않고, 표가 없으면 `Open`이 실패한다
+- 표는 `migrations/`의 SQL을 마이그레이션 역할로 먼저 적용한다. 서비스는 DDL을 실행하지 않고, 표나 열(`0002_approval_card.sql`)이 없으면 `Open`이 실패한다
 - 서비스 역할에 필요한 권한은 두 표(`approval_proposals`, `approval_approvers`)의 `SELECT`, `INSERT`와 `approval_proposals`의 `UPDATE`다
 - 같은 제안의 승인·거절은 제안 행 잠금(`FOR UPDATE`, read committed 고정)으로 줄 세운다
 - 커밋이 오류로 끝나면 선점이 남았는지 알 수 없어 실행하지 않는다
@@ -87,7 +88,7 @@ gate.Register("block_ip", h)
 
 - 콜백은 신뢰하지 않는 입력이라 아래 순서로 거른다
 - 핸들러는 게이트를 호출하지 않는다. 3초 안에 200을 응답하고 `Job`을 큐에 넣는다
-- 작업자(`slackcb.Worker`)가 큐에서 꺼내 `Gate.Approve`·`Gate.Reject`를 호출한다
+- 작업자(`slackcb.Worker`)가 큐에서 꺼내 `Gate.ApproveCard`·`Gate.Reject`를 호출한다
 
 1. 서명 검증: `X-Slack-Signature`(HMAC-SHA256, `v0:<시각>:<원본 본문>`)를 상수 시간으로 비교. `X-Slack-Request-Timestamp`가 5분 넘게 어긋나면 거부. 응답은 401, 본문 없이 상태 코드만
 2. 형식 검사: 본문 64KiB 제한, 버튼 하나. 규약 밖 `action_id`·값 길이는 400으로 거부
@@ -97,8 +98,18 @@ gate.Register("block_ip", h)
 버튼 규약:
 
 - `action_id`: `approval.approve` 또는 `approval.reject`
-- `value`: 제안 ID(1~128바이트)
-- 카드 생성·전송은 아직 없다
+- `value`: `<카드 해시 64자>:<제안 ID 1~128바이트>`. 해시가 없는 옛 형식은 400
+- 카드 전송은 아직 없다
+
+## 승인 카드
+
+`card.New`가 `signature.Card`를 Slack Block Kit 메시지로 만든다. 네트워크를 쓰지 않는다.
+
+- 동작 영역은 액션 정의와 `params`에서 만들고, 봇이 쓴 `reason`은 「신뢰 안 됨」 아래에 줄마다 `│ `를 붙여 둔다
+- 모든 글은 `plain_text`이고 보이지 않는 글자는 `\u{16진}`으로 보인다
+- Slack 상한(블록 50개, 글 합계 40000바이트)을 넘으면 `card.ErrTooLarge`다. 줄이거나 생략하지 않는다
+- 화면 문구나 배치를 바꾸면 `signature.CardTemplate`을 올린다. `TestNew_GoldenTemplate1`이 템플릿 1을 고정한다
+- 카드 해시를 제안에 저장하고, 클릭과 서명 직전에 대조한다. 예는 [docs/approval-v2.md](docs/approval-v2.md) 「승인 카드」
 
 `MemDeduper`:
 
@@ -129,7 +140,7 @@ gate.Register("block_ip", h)
 
 - 없는 제안에 대한 클릭은 붙일 trace가 없어 기록하지 않는다
 - 거부는 `bot.execution_status=success`다. 게이트가 정해진 대로 거부한 정상 처리이고 거부 수는 `bot.refusal`로 센다
-- 거부 코드: `self_approval`, `not_allowed`, `sha_mismatch`, `duplicate_click`, `already_executed`, `rejected`, `other`. 오류 문구에는 SHA 같은 값이 섞이므로 코드만 남긴다
+- 거부 코드: `self_approval`, `not_allowed`, `sha_mismatch`, `duplicate_click`, `already_executed`, `rejected`, `card_mismatch`, `other`. 오류 문구에는 SHA 같은 값이 섞이므로 코드만 남긴다
 - `approval`과 `executed`·`failed`는 한 번의 클릭에서 이 순서로 두 건이 나온다
 - span 이름은 `bot.run bot-approval`이다
 
@@ -147,7 +158,7 @@ gate := approval.New(store, nil).WithRecorder(rec)
 
 - 봉투: `{"v":2,"key_id":...,"payload":<base64url 무패딩>,"sig":<base64url 무패딩 64바이트>}`, 16384바이트 이하
 - 서명 대상: `"bot-loop/approval/v2\0"` + payload 바이트 그대로
-- payload 필드 13개: 제안 필드와 승인자·시각·nonce·traceparent에 `action_type_version`, `params`, `attachments`
+- payload 필드 15개: 제안 필드와 승인자·시각·nonce·traceparent에 `action_type_version`, `params`, `attachments`, `card_template`, `card_sha256`
 - v1 문서는 발급하지도 받지도 않는다
 
 게이트 연결:
@@ -155,10 +166,12 @@ gate := approval.New(store, nil).WithRecorder(rec)
 ```go
 signer, err := signature.New(signature.Config{
 	KeyID: "bot-approval-2027-01", Seed: seed, MaxTTL: 24 * time.Hour,
-	Action: actionSource, // 제안에 고정된 액션 유형 버전·파라미터·첨부. nil이면 발급 실패
+	Action:  actionSource, // 제안에 고정된 액션 유형 버전·파라미터·첨부. nil이면 발급 실패
+	Actions: defs,         // signature.NewActionDefs로 만든 액션 유형 정의
 })
 gate := approval.New(store, nil).WithIssuer(signer)
-res, err := gate.Approve(ctx, id, approver, currentSHA) // 승인 수가 찬 클릭에서만 res.Envelope가 채워진다
+// 제안 접수 전에 signer.Card(p)의 해시를 p.CardSHA256에 넣는다. 발급기가 있으면 없는 제안을 거부한다
+res, err := gate.ApproveCard(ctx, id, approver, currentSHA, cardSHA256) // 승인 수가 찬 클릭에서만 res.Envelope가 채워진다
 ```
 
 - `WithIssuer`를 달면 승인 수가 찬 제안에서 핸들러 `Run`을 부르지 않고 서명한 문서를 `Result.Envelope`로 돌려준다. 실행은 문서를 검증하는 `bot-guard`가 한다
@@ -191,9 +204,9 @@ public_key = "<base64url 무패딩 32바이트>"
 
 테스트 벡터:
 
-- `signature/testdata/vectors.json`은 `bot-loop/bot-guard` main `92e71287272e7d8f507c6a4f56f780a71d3bcda3`의 `testdata/approval/v2/vectors.json` 사본이다. SHA-256 `8ebc20ab20ab541f1610c4c59531378fee004d43c610e628339025fe6de9e6d4`
+- `signature/testdata/vectors.json`은 `bot-loop/bot-guard` main `dda0bc6439a279ff37c7ed2e307acc9769e2e7ec`의 `testdata/approval/v2/vectors.json` 사본이다. SHA-256 `9558410af91c61d05642110c5f7a0d3eace39fbbb0789360f78632ddba3eaa46`
 - 원본이 바뀌면 사본과 위 커밋, SHA-256을 함께 바꾼다
-- `TestVectors_ByteForByte`는 같은 payload에서 봉투가 바이트까지 같은지, `TestVectors_VerifyCodes`는 검증 결과 코드가 같은지 본다
+- `TestVectors_ByteForByte`는 같은 payload에서 봉투가 바이트까지 같은지, `TestVectors_VerifyCodes`는 검증 결과 코드가, `TestVectors_CardCanonical`은 카드 정규 표현과 해시가 같은지 본다
 - 테스트 키는 RFC 8032 7.1 TEST 1 공개 시험 키다. 실제 키가 아니다
 
 ## 검증

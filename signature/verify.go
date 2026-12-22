@@ -23,6 +23,8 @@ const (
 	codeNotYetValid        = "not_yet_valid"
 	codeExpired            = "expired"
 	codeTooFewApprovers    = "too_few_approvers"
+	codeUnknownActionType  = "unknown_action_type"
+	codeCardMismatch       = "card_mismatch"
 )
 
 // ErrBadVerifierConfig는 검증기 설정이 틀렸다는 오류다.
@@ -50,6 +52,8 @@ type VerifierConfig struct {
 	MinApprovers int           // 1 이상
 	MaxTTL       time.Duration // 1초 이상
 	ClockSkew    time.Duration // 0 이상
+	// Actions는 카드를 다시 만드는 정의다. 발급 쪽에서 받지 않고 따로 고정한다. 비어 있으면 모든 문서를 거부한다.
+	Actions ActionDefs
 }
 
 // Verifier는 승인 문서 v2를 검증한다. nonce 1회 사용 확인과 첨부 바이트 비교는 호출자 몫이다.
@@ -58,6 +62,7 @@ type Verifier struct {
 	minApprovers int
 	maxTTL       int64
 	skew         int64
+	actions      ActionDefs
 }
 
 // NewVerifier는 설정을 확인하고 검증기를 만든다.
@@ -88,6 +93,7 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 		minApprovers: cfg.MinApprovers,
 		maxTTL:       int64(cfg.MaxTTL / time.Second),
 		skew:         int64(cfg.ClockSkew / time.Second),
+		actions:      cfg.Actions,
 	}, nil
 }
 
@@ -145,6 +151,8 @@ type payloadWire struct {
 	ActionTypeVersion *string            `json:"action_type_version"`
 	Params            *Params            `json:"params"`
 	Attachments       *[]*attachmentWire `json:"attachments"`
+	CardTemplate      *integer           `json:"card_template"`
+	CardSHA256        *string            `json:"card_sha256"`
 }
 
 type attachmentWire struct {
@@ -160,7 +168,8 @@ func parsePayload(data []byte) (Payload, error) {
 	}
 	if w.ProposalID == nil || w.Action == nil || w.Target == nil || w.Reason == nil || w.BoundSHA == nil ||
 		w.Approvers == nil || w.ApprovedAt == nil || w.ExpiresAt == nil || w.Nonce == nil || w.TraceParent == nil ||
-		w.ActionTypeVersion == nil || w.Params == nil || w.Attachments == nil {
+		w.ActionTypeVersion == nil || w.Params == nil || w.Attachments == nil ||
+		w.CardTemplate == nil || w.CardSHA256 == nil {
 		return Payload{}, errMissingField
 	}
 	p := Payload{
@@ -168,7 +177,8 @@ func parsePayload(data []byte) (Payload, error) {
 		Approvers:  make([]string, 0, len(*w.Approvers)),
 		ApprovedAt: int64(*w.ApprovedAt), ExpiresAt: int64(*w.ExpiresAt), Nonce: *w.Nonce, TraceParent: *w.TraceParent,
 		ActionTypeVersion: *w.ActionTypeVersion, Params: *w.Params,
-		Attachments: make([]Attachment, 0, len(*w.Attachments)),
+		Attachments:  make([]Attachment, 0, len(*w.Attachments)),
+		CardTemplate: int64(*w.CardTemplate), CardSHA256: *w.CardSHA256,
 	}
 	for _, who := range *w.Approvers {
 		if who == nil {
@@ -186,6 +196,19 @@ func parsePayload(data []byte) (Payload, error) {
 }
 
 func reject(code string) (Verified, error) { return Verified{}, &VerifyError{Code: code} }
+
+// matchesCard는 서명된 값과 정의로 다시 만든 카드의 해시가 card_sha256과 같은지 본다.
+func (p Payload) matchesCard(def ActionDef) bool {
+	c, err := NewCard(def, CardInput{
+		Target: p.Target, BoundSHA: p.BoundSHA, Reason: p.Reason, Params: p.Params, Attachments: p.Attachments,
+	})
+	if err != nil {
+		return false
+	}
+	c.Template = p.CardTemplate
+	sum, err := c.SHA256()
+	return err == nil && sum == p.CardSHA256
+}
 
 // Verify는 봉투를 검증한다. 서명을 확인하기 전에는 payload를 해석하지 않는다.
 func (v *Verifier) Verify(data []byte, now time.Time) (Verified, error) {
@@ -228,6 +251,13 @@ func (v *Verifier) Verify(data []byte, now time.Time) (Verified, error) {
 		return reject(codeExpired)
 	case len(p.Approvers) < v.minApprovers:
 		return reject(codeTooFewApprovers)
+	}
+	def, ok := v.actions.Get(p.Action, p.ActionTypeVersion)
+	if !ok {
+		return reject(codeUnknownActionType)
+	}
+	if !p.matchesCard(def) {
+		return reject(codeCardMismatch)
 	}
 	return Verified{Payload: p, KeyID: env.KeyID}, nil
 }

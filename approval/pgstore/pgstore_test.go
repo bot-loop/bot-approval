@@ -427,6 +427,24 @@ func TestOpen_WithoutMigrations(t *testing.T) {
 	}
 }
 
+// 0002를 빠뜨린 DB에서는 시작하지 않는다.
+func TestOpen_WithoutCardColumn(t *testing.T) {
+	dsn := emptyDB(t)
+	sql, err := os.ReadFile("../../migrations/0001_approval_proposals.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec1(t, dsn, string(sql))
+	s, err := Open(ctx, dsn)
+	if err == nil {
+		s.Close()
+		t.Fatal("card_sha256 열 없는 DB를 받음")
+	}
+	if !strings.Contains(err.Error(), "migrations") {
+		t.Fatalf("오류 %v", err)
+	}
+}
+
 func TestSchema_RequiredZero(t *testing.T) {
 	s := open(t, newDB(t))
 	if err := s.Create(ctx, prop("p1", 0)); err == nil {
