@@ -250,7 +250,7 @@ func TestRefusalCode_KeepsRecordValues(t *testing.T) {
 		ErrSelfApproval: "self_approval", ErrNotAllowed: "not_allowed", ErrSHAMismatch: "sha_mismatch",
 		ErrDuplicateClick: "duplicate_click", ErrAlreadyExecuted: "already_executed", ErrRejected: "rejected",
 		ErrCardMismatch: "card_mismatch", ErrUnknownAction: "other",
-		ErrRoleUnavailable: "role_unavailable", ErrExpired: "expired",
+		ErrRoleUnavailable: "role_unavailable", ErrExpired: "expired", ErrOwnerUnknown: "owner_unknown",
 	} {
 		if got := RefusalCode(fmt.Errorf("감쌈: %w", err)); got != want {
 			t.Errorf("%v: %s, 원하는 값 %s", err, got, want)

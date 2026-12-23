@@ -131,6 +131,7 @@ type fixture struct {
 	params    signature.Params
 	version   string
 	detailErr error
+	detailOK  int // detailErr를 내기 전에 성공할 읽기 수
 }
 
 func newFixture(t *testing.T, edit ...func(*Deps)) *fixture {
@@ -150,7 +151,7 @@ func newFixture(t *testing.T, edit ...func(*Deps)) *fixture {
 		log:      &bytes.Buffer{},
 		now:      t0,
 		version:  "0123456789abcdef",
-		params:   signature.Params{signature.StringParam("title", "secret-param")},
+		params:   issueParams("github", "bot-loop/bot-guard"),
 	}
 	callers := map[string][]reqauth.Key{}
 	for caller, pair := range map[string]string{CallerOntology: "0b", CallerRuntime: "0c"} {
@@ -163,7 +164,13 @@ func newFixture(t *testing.T, edit ...func(*Deps)) *fixture {
 	f.signer, err = signature.New(signature.Config{
 		KeyID: "k1", Seed: bytes.Repeat([]byte{1}, 32), MaxTTL: time.Hour, Actions: f.files.Actions,
 		Action: f.files.OrderParams(func(approval.Record) (signature.ActionDetail, error) {
-			return signature.ActionDetail{TypeVersion: f.version, Params: f.params}, f.detailErr
+			if f.detailErr != nil {
+				if f.detailOK == 0 {
+					return signature.ActionDetail{}, f.detailErr
+				}
+				f.detailOK--
+			}
+			return signature.ActionDetail{TypeVersion: f.version, Params: f.params}, nil
 		}),
 	})
 	if err != nil {
@@ -182,6 +189,13 @@ func newFixture(t *testing.T, edit ...func(*Deps)) *fixture {
 	}
 	f.put("prop-0001", nil)
 	return f
+}
+
+func issueParams(tracker, container string) signature.Params {
+	return signature.Params{
+		signature.StringParam("tracker", tracker), signature.StringParam("container", container),
+		signature.StringParam("title", "secret-param"),
+	}
 }
 
 // put은 원본에 제안을 넣는다.
@@ -502,7 +516,9 @@ func TestInteractions_Outcomes(t *testing.T) {
 		}, 409, errBody("proposal_changed")},
 		{"저장소 읽기 오류", func(f *fixture) { f.store.get = errors.New("db") }, 503, errBody("store_unavailable")},
 		{"저장소 쓰기 오류", func(f *fixture) { f.store.add = errors.New("db") }, 503, errBody("store_unavailable")},
-		{"선점 뒤 서명 실패", func(f *fixture) { f.detailErr = errors.New("timeout") }, 200, outcome("failed", "sign_failed", 2, 2)},
+		{"역할 확인 때 인자를 읽지 못함", func(f *fixture) { f.detailErr = errors.New("timeout") }, 503, errBody("role_unavailable")},
+		{"역할 확인 때 인자가 카드와 다름", func(f *fixture) { f.params = issueParams("jira", "bot-loop/bot-guard") }, 409, errBody("proposal_changed")},
+		{"선점 뒤 서명 실패", func(f *fixture) { f.detailErr, f.detailOK = errors.New("timeout"), 1 }, 200, outcome("failed", "sign_failed", 2, 2)},
 		{"전달 실패", func(f *fixture) { f.delivery.err = errors.New("disk") }, 200, outcome("failed", "delivery_failed", 2, 2)},
 		{"기한 지남", func(f *fixture) { f.now = t0.Add(2 * time.Hour) }, 200, outcome("refused", "expired", 1, 2)},
 	}

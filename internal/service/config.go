@@ -48,6 +48,7 @@ type Config struct {
 	ActionsFile      string
 	RulesFile        string
 	UsersFile        string
+	OwnersFile       string // 이슈 액션이 있으면 LoadFiles가 요구한다
 	SlackAppID       string
 	ProposalAPIURL   string
 	ProposalAPIRoots *x509.CertPool // nil이면 시스템 인증서
@@ -69,7 +70,8 @@ var knownKeys = []string{
 	"APPROVAL_LISTEN", "APPROVAL_STORE", "APPROVAL_SQLITE_PATH",
 	"APPROVAL_DATABASE_URL_FILE", "APPROVAL_DATABASE_URL_ENV",
 	"APPROVAL_KEY_ID", "APPROVAL_SEED_FILE", "APPROVAL_SEED_ENV", "APPROVAL_MAX_TTL_SECS",
-	"APPROVAL_ACTIONS_FILE", "APPROVAL_RULES_FILE", "APPROVAL_USERS_FILE", "APPROVAL_SLACK_APP_ID",
+	"APPROVAL_ACTIONS_FILE", "APPROVAL_RULES_FILE", "APPROVAL_USERS_FILE", "APPROVAL_OWNERS_FILE",
+	"APPROVAL_SLACK_APP_ID",
 	"APPROVAL_CALLER_KEYS_FILE", "APPROVAL_CALLER_KEYS_ENV",
 	"APPROVAL_PROPOSAL_API_URL", "APPROVAL_PROPOSAL_API_KEY_FILE", "APPROVAL_PROPOSAL_API_KEY_ENV",
 	"APPROVAL_PROPOSAL_API_CA_FILE", "APPROVAL_OUTBOX_DIR", "APPROVAL_OTLP_TRACES_URL",
@@ -111,6 +113,7 @@ func LoadConfig() (Config, error) {
 		ActionsFile:    required("APPROVAL_ACTIONS_FILE"),
 		RulesFile:      required("APPROVAL_RULES_FILE"),
 		UsersFile:      required("APPROVAL_USERS_FILE"),
+		OwnersFile:     os.Getenv("APPROVAL_OWNERS_FILE"),
 		SlackAppID:     required("APPROVAL_SLACK_APP_ID"),
 		ProposalAPIURL: required("APPROVAL_PROPOSAL_API_URL"),
 		OutboxDir:      required("APPROVAL_OUTBOX_DIR"),

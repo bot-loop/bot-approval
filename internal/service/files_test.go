@@ -14,11 +14,13 @@ import (
 
 const (
 	actionsJSON = `[{"action":"create_issue","version":"0123456789abcdef","description":"이슈를 만든다","risk":"medium",` +
-		`"revert_kind":"action","revert_action":"close_issue","params":[{"name":"title","type":"string"},{"name":"labels","type":"string_list"}]},` +
+		`"revert_kind":"action","revert_action":"close_issue","params":[{"name":"tracker","type":"enum"},{"name":"container","type":"string"},{"name":"title","type":"string"},{"name":"labels","type":"string_list"}]},` +
 		`{"action":"block_ip","version":"0123456789abcdef","description":"차단","risk":"high","revert_kind":"expiry","revert_action":"","params":[]}]`
 	rulesJSON = `{"create_issue":{"min_approvals":2,"approvers":["person:alice","person:bob","person:carol"]},` +
 		`"block_ip":{"min_approvals":2,"approvers":["person:alice","person:bob"]}}`
-	usersJSON = `{"T0001/U0001":"person:alice","T0001/U0002":"person:bob","T0001/U0003":"person:carol","T0001/U0004":"person:dave"}`
+	usersJSON  = `{"T0001/U0001":"person:alice","T0001/U0002":"person:bob","T0001/U0003":"person:carol","T0001/U0004":"person:dave"}`
+	ownersJSON = `{"jira_project_owners":{"PROJ":"team:devex"},"repo_owned_by":{"bot-loop/bot-guard":"team:devex","bot-loop/other":"team:other"},` +
+		`"team_members":{"team:devex":["person:alice","person:bob","person:carol","person:dave"],"team:other":["person:dave"]}}`
 )
 
 func writeFile(t *testing.T, name, body string, mode os.FileMode) string {
@@ -33,7 +35,7 @@ func writeFile(t *testing.T, name, body string, mode os.FileMode) string {
 func load(t *testing.T, actions, rules, users string) (Files, error) {
 	t.Helper()
 	return LoadFiles(writeFile(t, "a.json", actions, 0o600), writeFile(t, "r.json", rules, 0o600),
-		writeFile(t, "u.json", users, 0o600))
+		writeFile(t, "u.json", users, 0o600), writeFile(t, "o.json", ownersJSON, 0o600))
 }
 
 func testFiles(t *testing.T) Files {
