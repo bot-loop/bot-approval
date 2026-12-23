@@ -36,7 +36,8 @@ var (
 )
 
 const (
-	defaultMaxTTL = 7 * 24 * time.Hour
+	// maxTTL은 bot-loop/ontology actions/block_ip.yaml의 ttl max(86400초)와 같다.
+	maxTTL = 24 * time.Hour
 	// entryReason은 Entry.Reason에 넣는 고정 문자열이다. 핸들러가 대상 문자열만 받으므로
 	// 제안 ID와의 연결은 실행 기록이 맡는다.
 	entryReason = "bot-approval"
@@ -48,7 +49,7 @@ const (
 type Config struct {
 	List      Blocklist
 	TTL       time.Duration  // 필수. 0 < TTL <= MaxTTL
-	MaxTTL    time.Duration  // 0이면 7일
+	MaxTTL    time.Duration  // 상한을 더 낮출 때만 쓴다. 0이면 24시간, 24시간을 넘으면 New가 실패한다
 	Allow     []netip.Prefix // 절대 차단하지 않을 대역(자기 서비스, 사무실 등)
 	Approvers func(string) bool
 	Now       func() time.Time // nil이면 time.Now
@@ -92,7 +93,10 @@ func New(c Config) (approval.Handler, error) {
 		return approval.Handler{}, errors.New("ipblock: Approvers 없음")
 	}
 	if c.MaxTTL == 0 {
-		c.MaxTTL = defaultMaxTTL
+		c.MaxTTL = maxTTL
+	}
+	if c.MaxTTL > maxTTL {
+		return approval.Handler{}, fmt.Errorf("ipblock: MaxTTL %s은 %s 이하여야 함", c.MaxTTL, maxTTL)
 	}
 	if c.TTL <= 0 || c.TTL > c.MaxTTL {
 		return approval.Handler{}, fmt.Errorf("ipblock: TTL %s은 0 초과 %s 이하여야 함", c.TTL, c.MaxTTL)
