@@ -62,7 +62,8 @@ type Deps struct {
 	Source     approval.ProposalSource
 	Signer     *signature.Signer
 	Files      Files
-	Roles      approval.RoleChecker // nil이면 규칙 파일의 명단
+	Roles      approval.RoleChecker // nil이면 규칙 파일의 명단. 이슈 액션은 소유 팀도 본다
+	Issues     IssueSource          // nil이면 close_issue를 승인할 수 없다
 	Recorder   approval.Recorder    // nil이면 기록하지 않음
 	AppID      string               // 승인 앱의 api_app_id
 	CallerKeys map[string][]reqauth.Key
@@ -97,9 +98,10 @@ func New(d Deps) (http.Handler, error) {
 	if d.Recorder != nil {
 		gate.WithRecorder(d.Recorder)
 	}
+	roles := ownerRoles{next: d.Roles, owners: d.Files.Owners, issues: d.Issues, card: d.Signer.Card}
 	for action, rule := range d.Files.Rules {
 		// 발급기가 있어 Run은 불리지 않는다. 실행은 승인 문서를 검증하는 쪽이 한다.
-		gate.Register(action, approval.Handler{Roles: d.Roles, MinApprovals: rule.MinApprovals})
+		gate.Register(action, approval.Handler{Roles: roles, MinApprovals: rule.MinApprovals})
 	}
 	s := &server{Deps: d, store: store, gate: gate, worker: &slackcb.Worker{Gate: gate}}
 

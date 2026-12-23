@@ -82,7 +82,7 @@ v1=f3664c7f8674c8481cb04aaef20db9de438be42eb7081727ddda2595d289389f
 | 200 | `recorded` | | 승인을 기록함. 수가 모자람 |
 | 200 | `signed` | | 승인 문서를 발급하고 전달함 |
 | 200 | `rejected` | | 거절함. `approvals`, `required`는 0 |
-| 200 | `refused` | `self_approval`, `not_allowed`, `duplicate_click`, `already_executed`, `rejected`, `card_mismatch`, `sha_mismatch`, `expired`, `other` | 게이트가 거부함 |
+| 200 | `refused` | `self_approval`, `not_allowed`, `owner_unknown`, `duplicate_click`, `already_executed`, `rejected`, `card_mismatch`, `sha_mismatch`, `expired`, `other` | 게이트가 거부함. `owner_unknown`은 이슈 대상의 소유 팀이 설정에 없어 아무도 승인·거절할 수 없음 |
 | 200 | `failed` | `sign_failed`, `delivery_failed` | 제안이 처리됨으로 끝남. 새 제안이 필요함 |
 | 403 | | `wrong_app` | `api_app_id`가 승인 앱과 다름 |
 | 403 | | `unknown_user` | 사용자 파일에 없는 `<팀 ID>/<사용자 ID>` |
@@ -96,13 +96,14 @@ v1=f3664c7f8674c8481cb04aaef20db9de438be42eb7081727ddda2595d289389f
 
 ```json
 {"proposal_id":"prop-0001","action_type":"create_issue","action_type_version":"0123456789abcdef",
- "target":"bot-loop/bot-guard","params":{"title":"느린 엔드포인트","labels":["p1"]},"attachments":[],
+ "target":"bot-loop/bot-guard","params":{"tracker":"github","container":"bot-loop/bot-guard","title":"느린 엔드포인트","labels":["p1"]},"attachments":[],
  "reason":"p95 3초","bound_sha":"","requested_by":"bot:ops-board","on_behalf_of":"person:alice",
  "expires_at":1800003600,"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}
 ```
 
 - 열두 필드 모두 필수, `null`과 중복 키 거부, 모르는 필드는 무시
 - `expires_at`은 Unix 초, 응답 본문 256KiB 이하, 리다이렉트는 따라가지 않음
+- `create_issue`의 `target`은 `params.container`와, `close_issue`의 `target`은 `params.issue`와 같아야 함. 다르면 클릭이 `owner_unknown`으로 거부됨
 - 없는 제안은 404. 다시 시도하지 않음(요청 시간 제한 2초)
 - 요청자 규칙: `bot:`과 `person:` `on_behalf_of`면 그 사람, `bot:`이고 빈 값이면 봇, `person:`이고 빈 값이나 같은 값이면 그 사람. 그 밖은 `invalid_proposal`
 

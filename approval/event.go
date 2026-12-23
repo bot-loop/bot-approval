@@ -98,6 +98,7 @@ var refusalCodes = []struct {
 	code string
 }{
 	{ErrSelfApproval, "self_approval"},
+	{ErrOwnerUnknown, "owner_unknown"}, // ErrNotAllowed를 감싸므로 먼저 본다
 	{ErrNotAllowed, "not_allowed"},
 	{ErrSHAMismatch, "sha_mismatch"},
 	{ErrDuplicateClick, "duplicate_click"},

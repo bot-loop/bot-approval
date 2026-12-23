@@ -34,9 +34,10 @@ const (
 	dave  = "U0004"
 
 	actionsJSON = `[{"action":"create_issue","version":"0123456789abcdef","description":"이슈를 만든다","risk":"medium",` +
-		`"revert_kind":"action","revert_action":"close_issue","params":[{"name":"title","type":"string"},{"name":"labels","type":"string_list"}]}]`
-	rulesJSON = `{"create_issue":{"min_approvals":2,"approvers":["person:alice","person:bob","person:carol","person:dave"]}}`
-	usersJSON = `{"T0001/U0001":"person:alice","T0001/U0002":"person:bob","T0001/U0003":"person:carol","T0001/U0004":"person:dave"}`
+		`"revert_kind":"action","revert_action":"close_issue","params":[{"name":"tracker","type":"enum"},{"name":"container","type":"string"},{"name":"title","type":"string"},{"name":"labels","type":"string_list"}]}]`
+	rulesJSON  = `{"create_issue":{"min_approvals":2,"approvers":["person:alice","person:bob","person:carol","person:dave"]}}`
+	usersJSON  = `{"T0001/U0001":"person:alice","T0001/U0002":"person:bob","T0001/U0003":"person:carol","T0001/U0004":"person:dave"}`
+	ownersJSON = `{"repo_owned_by":{"bot-loop/bot-guard":"team:devex"},"team_members":{"team:devex":["person:alice","person:bob","person:carol","person:dave"]}}`
 
 	reasonMark = "reason-mark-7f3a"
 	paramMark  = "param-mark-91c2"
@@ -122,6 +123,7 @@ func newHarness(t *testing.T) *harness {
 		"APPROVAL_ACTIONS_FILE":          write("actions.json", actionsJSON),
 		"APPROVAL_RULES_FILE":            write("rules.json", rulesJSON),
 		"APPROVAL_USERS_FILE":            write("users.json", usersJSON),
+		"APPROVAL_OWNERS_FILE":           write("owners.json", ownersJSON),
 		"APPROVAL_SLACK_APP_ID":          "A0001",
 		"APPROVAL_CALLER_KEYS_ENV":       "TEST_CALLER_KEYS",
 		"TEST_CALLER_KEYS":               `{"ontology":["` + ontologyKey + `"],"runtime":["` + runtimeKey + `"]}`,
@@ -165,7 +167,7 @@ func (h *harness) serveProposal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = io.WriteString(w, `{"proposal_id":"prop-0001","action_type":"create_issue","action_type_version":"0123456789abcdef",`+
-		`"target":"bot-loop/bot-guard","params":{"labels":["p1"],"title":"`+paramMark+`"},"attachments":[],`+
+		`"target":"bot-loop/bot-guard","params":{"labels":["p1"],"title":"`+paramMark+`","container":"bot-loop/bot-guard","tracker":"github"},"attachments":[],`+
 		`"reason":"`+h.reason+`","bound_sha":"","requested_by":"bot:ops-board","on_behalf_of":"person:carol",`+
 		`"expires_at":`+strconv.FormatInt(h.expires, 10)+`,"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}`)
 }
@@ -337,7 +339,7 @@ func documents(t *testing.T, dir string) [][]byte {
 
 func (h *harness) verify(doc []byte) signature.Payload {
 	h.t.Helper()
-	files, err := service.LoadFiles(h.env["APPROVAL_ACTIONS_FILE"], h.env["APPROVAL_RULES_FILE"], h.env["APPROVAL_USERS_FILE"])
+	files, err := service.LoadFiles(h.env["APPROVAL_ACTIONS_FILE"], h.env["APPROVAL_RULES_FILE"], h.env["APPROVAL_USERS_FILE"], h.env["APPROVAL_OWNERS_FILE"])
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -395,8 +397,12 @@ func flow(t *testing.T, h *harness) string {
 	if got := strings.Join(payload.Approvers, ","); got != "person:alice,person:bob" {
 		t.Fatalf("승인자 %s", got)
 	}
-	if len(payload.Params) != 2 || payload.Params[0].Name() != "title" || payload.Params[1].Name() != "labels" {
-		t.Fatalf("params 순서 %+v", payload.Params)
+	var names []string
+	for _, param := range payload.Params {
+		names = append(names, param.Name())
+	}
+	if got := strings.Join(names, ","); got != "tracker,container,title,labels" {
+		t.Fatalf("params 순서 %s", got)
 	}
 	code, body = p.approve(bob, value)
 	want(t, code, body, 200, `{"outcome":"refused","code":"already_executed","approvals":2,"required":2}`)
@@ -448,11 +454,12 @@ func TestBinary_ExitCodes(t *testing.T) {
 		key, value string
 		code       int
 	}{
-		"설정 오류":     {"APPROVAL_STORE", "memory", 2},
-		"설정 파일 오류":  {"APPROVAL_RULES_FILE", "/nonexistent", 2},
-		"평문 원본 주소":  {"APPROVAL_PROPOSAL_API_URL", "http://ontology.internal", 2},
-		"저장소 열기 실패": {"APPROVAL_SQLITE_PATH", "/nonexistent/a.db", 1},
-		"폴더 없음":     {"APPROVAL_OUTBOX_DIR", "/nonexistent", 1},
+		"설정 오류":      {"APPROVAL_STORE", "memory", 2},
+		"설정 파일 오류":   {"APPROVAL_RULES_FILE", "/nonexistent", 2},
+		"소유 팀 파일 없음": {"APPROVAL_OWNERS_FILE", "", 2},
+		"평문 원본 주소":   {"APPROVAL_PROPOSAL_API_URL", "http://ontology.internal", 2},
+		"저장소 열기 실패":  {"APPROVAL_SQLITE_PATH", "/nonexistent/a.db", 1},
+		"폴더 없음":      {"APPROVAL_OUTBOX_DIR", "/nonexistent", 1},
 	} {
 		env := map[string]string{}
 		for k, v := range h.env {

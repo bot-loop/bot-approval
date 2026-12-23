@@ -453,7 +453,7 @@ func (c *Client) Detail(rec approval.Record) (signature.ActionDetail, error)    
 - 응답의 `proposal_id`가 요청한 ID와 다르면 `ErrInvalidProposal`
 - 응답 본문 256KiB 상한. 리다이렉트를 따라가지 않음
 - 404는 `approval.ErrUnknownProposal`, 형식 오류는 `approval.ErrInvalidProposal`, 그 밖은 상태 코드만 적은 오류. 응답 본문을 오류에 넣지 않음
-- 다시 시도하지 않음. 마지막 승인 클릭 하나에 읽기가 3번(게이트 확인, 선점 뒤 확인, 인자)이고 뒤의 두 번이 실패하면 새 제안이 필요함
+- 다시 시도하지 않음. 마지막 승인 클릭 하나에 읽기가 3번(게이트 확인, 선점 뒤 확인, 인자)이고 이슈 액션은 소유 팀 확인까지 4번. 뒤의 두 번이 실패하면 새 제안이 필요함
 
 요청자 규칙(`Proposal.RequestedBy`):
 
@@ -486,6 +486,10 @@ type Handler struct {
 ```
 
 - 게이트의 승인과 거절이 같은 함수로 판단함. `Roles`가 있으면 `CheckApprover`, 없으면 지금의 `Approvers`. 둘 다 없으면 `ErrNotAllowed`
+- 이슈 대상의 소유 팀(#30): `create_issue`, `close_issue`는 위 판단에 더해 대상의 소유 팀 구성원인지도 봄(`internal/service/owners.go`의 `ownerRoles`)
+  - 찾는 순서는 `bot-loop/ontology` `docs/design/domain-ontology.md` 「Issue의 소유 팀」. 값이 없으면 `ErrOwnerUnknown`(`ErrNotAllowed`를 감쌈, 코드 `owner_unknown`)
+  - 인자는 `Signer.Card`로 다시 만든 카드에서 읽고 해시가 접수 때와 다르면 `ErrProposalChanged`. 그래서 이슈 액션의 클릭은 원본을 한 번 더 읽음
+  - 이 두 액션은 규칙 파일로 끌 수 없음. 정의에서 `role_scope`를 읽는 일은 #13
 - `ErrNotAllowed`가 아닌 오류는 `ErrRoleUnavailable`로 감싸 거부하고 `refused` 사건을 남김
 - 이 서비스의 구현은 규칙 파일의 목록을 보는 `fileRoles`. 온톨로지 권한 API 구현과 `role_at_decision`은 #14
 - `approval.RefusalCode(err error) string`(신규, `approval/event.go`): `botrecord`의 코드 표를 옮기고 `role_unavailable`, `expired`를 더함. `botrecord`는 이 함수를 부르고 지금 남기는 값은 그대로
@@ -522,6 +526,7 @@ type Delivery interface {
 | `APPROVAL_ACTIONS_FILE` | 예 | 아래 「설정 파일」 |
 | `APPROVAL_RULES_FILE` | 예 | 아래 「설정 파일」 |
 | `APPROVAL_USERS_FILE` | 예 | 아래 「설정 파일」 |
+| `APPROVAL_OWNERS_FILE` | 이슈 액션이 있을 때 | 아래 「설정 파일」 |
 | `APPROVAL_SLACK_APP_ID` | 예 | 승인 앱의 `api_app_id` |
 | `APPROVAL_CALLER_KEYS_FILE`, `APPROVAL_CALLER_KEYS_ENV` | 하나 | 비밀값. `{"ontology":["<16진 64자>"],"runtime":["..."]}` |
 | `APPROVAL_PROPOSAL_API_URL` | 예 | `https://...` |
@@ -543,6 +548,7 @@ type Delivery interface {
 | 액션 | 공유 벡터의 `defs`와 같은 배열: `[{"action","version","description","risk","revert_kind","revert_action","params":[{"name","type"}]}]` | `signature.NewActionDefs`. 비어 있으면 거부 |
 | 규칙 | `{"create_issue":{"min_approvals":1,"approvers":["person:alice"]}}` | 액션 파일과 액션 이름 집합이 같음. `min_approvals` 1~16, `risk: high`면 2 이상. 승인자는 `person:`으로 시작하고 서로 다르며 `min_approvals`명 이상 |
 | 사용자 | `{"T0001/U0001":"person:alice"}` | 값은 `person:`으로 시작 |
+| 소유 팀(#30) | `{"jira_project_owners":{"PROJ":"team:devex"},"repo_owned_by":{"bot-loop/bot-guard":"team:devex"},"team_members":{"team:devex":["person:alice"]}}` | 키 형식, 팀은 `team:<slug>`, 소유 팀마다 구성원 한 명 이상. 이슈 액션이 있는데 파일이 없으면 시작하지 않음 |
 
 - 액션 파일은 `bot-guard`가 고정한 정의와 값이 같아야 함. 다르면 실행기가 `card_mismatch`로 거부함. 온톨로지 정의 파일에서 직접 읽는 일은 #13
 - `ActionDetail.Params`는 정의의 파라미터 순서로 다시 놓음. JSON 객체의 순서를 원본이 지키지 않아도 문서의 키 순서가 정의와 같음. 정의에 없는 이름은 뒤에 붙여 `ErrCard`가 나게 둠
@@ -614,6 +620,7 @@ type Delivery interface {
 | 모르는 사용자 거부 | 사용자 조회 실패를 Slack ID로 대신함 | `TestInteractions_RejectsUnknownUser` |
 | 자기 승인 금지 | `on_behalf_of`를 버리고 `requested_by`만 씀 | `TestProposal_RequesterRules`, `TestBinary_ProposeApproveSign` |
 | 역할 확인 실패 때 거부 | `ErrRoleUnavailable` 대신 통과 | `TestApprove_RoleCheckerDownRefuses`, `TestReject_RoleCheckerDownRefuses` |
+| 소유 팀을 모르는 이슈의 승인 거부(#30) | `lookup`의 거부 분기 삭제 | `TestInteractions_IssueOwner`, `TestOwnerRoles_CloseIssue` |
 | 접수 때 고정한 카드로만 승인 | 다시 접수할 때 카드 해시를 비교하지 않음 | `TestProposals_RepeatWithChangedCard` |
 | 연결이 끊겨도 서명과 전달을 마침 | `WithoutCancel` 삭제 | `TestInteractions_FinishesAfterClientLeaves` |
 | 기록 오류 때도 발급한 문서 전달 | 오류가 있으면 전달하지 않음 | `TestInteractions_DeliversWhenFinishFails` |

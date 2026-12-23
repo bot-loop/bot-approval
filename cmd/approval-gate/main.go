@@ -79,7 +79,7 @@ func run(ctx context.Context, log *slog.Logger) (err error) {
 	if err != nil {
 		return configError{err}
 	}
-	files, err := service.LoadFiles(cfg.ActionsFile, cfg.RulesFile, cfg.UsersFile)
+	files, err := service.LoadFiles(cfg.ActionsFile, cfg.RulesFile, cfg.UsersFile, cfg.OwnersFile)
 	if err != nil {
 		return configError{err}
 	}

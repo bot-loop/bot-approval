@@ -35,6 +35,8 @@
 - 승인 문서 폴더를 읽어 실행하는 `bot-guard` 명령
 - 컨테이너 이미지와 OCI 차트
 - 액션 정의를 온톨로지에서 읽기, 서명 직전 검증 규칙, 클릭 시점의 온톨로지 권한 확인. 지금은 규칙 파일의 고정 명단이 승인자를 정하고 역할 회수는 재시작해야 반영됨
+- 이슈 밖의 `role_scope: target_owner` 액션(`open_pr`, `mute_alert`, 배포 등)의 소유 팀 확인(#13). 규칙 파일의 명단만 본다
+- 온톨로지에서 `Issue` 객체를 읽어 `close_issue`의 소유 팀을 찾는 일
 - 실제 차단 장치 연동, 만료 지난 항목 청소와 해제, 배포 승인·이슈 생성 실행: `bot-guard` 실행기 담당
 
 ## 저장소
@@ -111,6 +113,7 @@ APPROVAL_LISTEN=127.0.0.1:20080 APPROVAL_STORE=sqlite ... ./approval-gate
 | `APPROVAL_ACTIONS_FILE` | 예 | 액션 정의 |
 | `APPROVAL_RULES_FILE` | 예 | 승인 규칙 |
 | `APPROVAL_USERS_FILE` | 예 | Slack 사용자와 사람 ID |
+| `APPROVAL_OWNERS_FILE` | 액션에 `create_issue`나 `close_issue`가 있을 때 | 이슈 대상의 소유 팀 |
 | `APPROVAL_SLACK_APP_ID` | 예 | 승인 앱의 `api_app_id` |
 | `APPROVAL_CALLER_KEYS_FILE`, `_ENV` | 하나 | 비밀값. `{"ontology":["<16진 64자>"],"runtime":["<16진 64자>"]}` |
 | `APPROVAL_PROPOSAL_API_URL` | 예 | `https://...`(루프백만 `http`) |
@@ -124,13 +127,21 @@ APPROVAL_LISTEN=127.0.0.1:20080 APPROVAL_STORE=sqlite ... ./approval-gate
 - 종료 코드: 0 정상 종료(`SIGTERM`, `SIGINT`), 2 설정 오류, 1 그 밖의 실패
 - 로그는 표준 오류에 JSON 한 줄씩. 본문, `reason`, 인자, 비밀값은 남기지 않는다
 
-설정 파일 셋은 JSON이고 모르는 필드와 중복 키를 거부한다.
+설정 파일은 JSON이고 모르는 필드와 중복 키를 거부한다.
 
 | 파일 | 예 | 검사 |
 |---|---|---|
 | 액션 | `[{"action":"create_issue","version":"0123456789abcdef","description":"이슈를 만든다","risk":"medium","revert_kind":"action","revert_action":"close_issue","params":[{"name":"title","type":"string"}]}]` | `signature.NewActionDefs`. `bot-guard`가 고정한 정의와 값이 같아야 함 |
 | 규칙 | `{"create_issue":{"min_approvals":1,"approvers":["person:alice"]}}` | 액션 이름 집합이 액션 파일과 같음. `min_approvals` 1~16, `risk: high`면 2 이상 |
 | 사용자 | `{"T0001/U0001":"person:alice"}` | 값은 `person:`으로 시작 |
+| 소유 팀 | `{"jira_project_owners":{"PROJ":"team:devex"},"repo_owned_by":{"bot-loop/bot-guard":"team:devex"},"team_members":{"team:devex":["person:alice"]}}` | 저장소는 `<소유자>/<저장소>`, Jira는 프로젝트 키, 팀은 `team:<slug>`. 소유 팀마다 `team_members`에 한 명 이상 |
+
+이슈 액션(`create_issue`, `close_issue`)은 규칙 파일의 `approvers`이면서 대상의 소유 팀 구성원인 사람만 승인하거나 거절한다.
+
+- 소유 팀을 찾는 순서는 `bot-loop/ontology`의 `docs/design/domain-ontology.md` 「Issue의 소유 팀」을 따른다. `jira_project_owners`는 그 문서의 `config.jira_project_owners`다
+- 어느 단계든 값이 없으면 `owner_unknown`으로 거부한다. 저장소 이름은 대소문자까지 같아야 한다
+- `close_issue`는 온톨로지 `Issue` 객체를 읽어야 소유 팀을 안다. 읽는 코드가 아직 없어 모두 `owner_unknown`이다
+- `repo_owned_by`와 `team_members`는 온톨로지 권한 API(#14)가 생기기 전까지 쓰는 사본이다. CODEOWNERS나 팀이 바뀌면 파일을 고치고 재시작한다
 
 ## IP 차단
 
@@ -211,7 +222,7 @@ gate.Register("block_ip", h)
 
 - 없는 제안에 대한 클릭은 붙일 trace가 없어 기록하지 않는다
 - 거부는 `bot.execution_status=success`다. 게이트가 정해진 대로 거부한 정상 처리이고 거부 수는 `bot.refusal`로 센다
-- 거부 코드: `self_approval`, `not_allowed`, `sha_mismatch`, `duplicate_click`, `already_executed`, `rejected`, `card_mismatch`, `role_unavailable`, `other`. 오류 문구에는 SHA 같은 값이 섞이므로 코드만 남긴다
+- 거부 코드: `self_approval`, `not_allowed`, `owner_unknown`, `sha_mismatch`, `duplicate_click`, `already_executed`, `rejected`, `card_mismatch`, `role_unavailable`, `other`. 오류 문구에는 SHA 같은 값이 섞이므로 코드만 남긴다
 - `approval`과 `executed`·`failed`는 한 번의 클릭에서 이 순서로 두 건이 나온다
 - span 이름은 `bot.run bot-approval`이다
 

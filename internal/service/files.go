@@ -26,11 +26,12 @@ type Rule struct {
 	Approvers    []string `json:"approvers"`
 }
 
-// Files는 설정 파일 셋을 검사한 결과다.
+// Files는 설정 파일을 검사한 결과다.
 type Files struct {
 	Actions signature.ActionDefs
 	Rules   map[string]Rule   // 액션 이름 → 승인 조건
 	Users   map[string]string // <팀 ID>/<사용자 ID> → 사람 ID
+	Owners  Owners
 }
 
 type actionFile struct {
@@ -62,8 +63,9 @@ func isPerson(id string) bool {
 	return strings.HasPrefix(id, personPrefix) && len(id) > len(personPrefix)
 }
 
-// LoadFiles는 액션, 규칙, 사용자 파일을 읽고 서로 맞는지 검사한다.
-func LoadFiles(actionsPath, rulesPath, usersPath string) (Files, error) {
+// LoadFiles는 액션, 규칙, 사용자, 소유 팀 파일을 읽고 서로 맞는지 검사한다.
+// 소유 팀 파일은 이슈 액션이 없을 때만 비울 수 있다.
+func LoadFiles(actionsPath, rulesPath, usersPath, ownersPath string) (Files, error) {
 	var actions []actionFile
 	if err := readJSON(actionsPath, &actions); err != nil {
 		return Files{}, err
@@ -101,6 +103,9 @@ func LoadFiles(actionsPath, rulesPath, usersPath string) (Files, error) {
 		if !isPerson(person) {
 			return Files{}, fmt.Errorf("%s: %q의 값은 %s로 시작해야 함", usersPath, slackID, personPrefix)
 		}
+	}
+	if f.Owners, err = loadOwners(ownersPath, f.Rules); err != nil {
+		return Files{}, err
 	}
 	return f, nil
 }
