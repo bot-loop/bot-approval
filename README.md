@@ -139,6 +139,7 @@ APPROVAL_LISTEN=127.0.0.1:20080 APPROVAL_STORE=sqlite ... ./approval-gate
 - 2인 승인이 필요하다
 - 사설·예약·너무 넓은 대역과 허용 목록 대역은 실행 직전에 거절한다
 - 차단 항목에는 만료를 반드시 넣는다
+- 만료 상한은 24시간이다. `bot-loop/ontology`의 `actions/block_ip.yaml`에 있는 `ttl` 상한(86400초)과 같다. `MaxTTL`로 더 낮출 수 있고 24시간을 넘기면 `ipblock.New`가 실패한다
 - 넣은 뒤 `Blocklist.List`로 다시 읽어 확인한다(readback)
 - 확인에 실패하면 `ErrReadbackMismatch`로 실패 처리하고 게이트는 성공으로 기록하지 않는다
 - 실제 장치는 `ipblock.Blocklist` 구현으로 붙인다

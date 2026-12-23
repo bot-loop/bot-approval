@@ -202,7 +202,11 @@ func TestNew_Rejects(t *testing.T) {
 		{"Approvers nil", Config{List: l, TTL: time.Hour}},
 		{"TTL 0", Config{List: l, Approvers: ok}},
 		{"TTL 음수", Config{List: l, TTL: -time.Hour, Approvers: ok}},
+		{"TTL 24시간 1초", Config{List: l, TTL: 24*time.Hour + time.Second, Approvers: ok}},
+		{"TTL 7일", Config{List: l, TTL: 7 * 24 * time.Hour, Approvers: ok}},
 		{"TTL 8일", Config{List: l, TTL: 8 * 24 * time.Hour, Approvers: ok}},
+		{"MaxTTL을 올려 24시간을 넘김", Config{List: l, TTL: 48 * time.Hour, MaxTTL: 48 * time.Hour, Approvers: ok}},
+		{"TTL은 짧아도 MaxTTL이 24시간을 넘음", Config{List: l, TTL: time.Hour, MaxTTL: 24*time.Hour + time.Second, Approvers: ok}},
 		{"TTL이 MaxTTL보다 큼", Config{List: l, TTL: 2 * time.Hour, MaxTTL: time.Hour, Approvers: ok}},
 	}
 	for _, c := range cases {
@@ -210,9 +214,12 @@ func TestNew_Rejects(t *testing.T) {
 			t.Errorf("%s: 오류가 나야 함", c.name)
 		}
 	}
-	h, err := New(Config{List: l, TTL: 7 * 24 * time.Hour, Approvers: ok})
+	if _, err := New(Config{List: l, TTL: 24 * time.Hour, MaxTTL: 24 * time.Hour, Approvers: ok}); err != nil {
+		t.Errorf("MaxTTL 24시간은 허용: %v", err)
+	}
+	h, err := New(Config{List: l, TTL: 24 * time.Hour, Approvers: ok})
 	if err != nil {
-		t.Fatalf("TTL 7일은 허용: %v", err)
+		t.Fatalf("TTL 24시간은 허용: %v", err)
 	}
 	if h.MinApprovals != 2 || h.Check == nil || h.Run == nil || h.Approvers == nil {
 		t.Fatalf("핸들러 구성이 다름: %+v", h)
