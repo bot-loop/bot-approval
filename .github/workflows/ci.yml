@@ -23,3 +23,10 @@ jobs:
           args: --build-tags=integration
       # Postgres 저장소 테스트는 러너의 Docker로 컨테이너를 띄운다
       - run: go test -race -tags integration ./...
+      # 정의 사본이 낡아도 상한 차이를 잡도록 ontology main의 정의로 한 번 더 대조한다
+      - name: block_ip 정의 대조
+        env:
+          BLOCK_IP_DEFINITION: ${{ runner.temp }}/block_ip.yaml
+        run: |
+          curl -fsSL --retry 3 -o "$BLOCK_IP_DEFINITION" https://raw.githubusercontent.com/bot-loop/ontology/main/actions/block_ip.yaml
+          go test -count=1 ./ipblock
