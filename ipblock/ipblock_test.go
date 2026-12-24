@@ -178,6 +178,35 @@ func TestRun_EntryFields(t *testing.T) {
 	}
 }
 
+func TestRun_TTLBounds(t *testing.T) {
+	cases := []struct {
+		name string
+		ttl  time.Duration
+		ok   bool
+	}{
+		{"0", 0, false},
+		{"음수", -time.Hour, false},
+		{"1초", time.Second, true},
+		{"24시간", 24 * time.Hour, true},
+		{"24시간 1나노초", 24*time.Hour + 1, false},
+		{"24시간 1초", 24*time.Hour + time.Second, false},
+		{"7일", 7 * 24 * time.Hour, false},
+	}
+	for _, c := range cases {
+		f := &fake{}
+		err := Run(ctx, f, "203.0.113.10", c.ttl, t0)
+		if c.ok {
+			if err != nil || f.adds != 1 {
+				t.Errorf("TTL %s: 허용 기대, 결과 %v Add %d회", c.name, err, f.adds)
+			}
+			continue
+		}
+		if err == nil || f.adds != 0 {
+			t.Errorf("TTL %s: Add 없이 거부 기대, 결과 %v Add %d회", c.name, err, f.adds)
+		}
+	}
+}
+
 func newHandler(t *testing.T, f Blocklist, c *time.Time) approval.Handler {
 	t.Helper()
 	h, err := New(Config{
