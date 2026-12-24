@@ -116,6 +116,8 @@ func (f *fake) Add(_ context.Context, e Entry) error {
 		e.Prefix = netip.PrefixFrom(e.Prefix.Addr(), 24).Masked()
 	case "shorter":
 		e.ExpiresAt = e.ExpiresAt.Add(-time.Hour)
+	case "longer":
+		e.ExpiresAt = e.ExpiresAt.Add(time.Hour)
 	case "noexpiry":
 		e.ExpiresAt = time.Time{}
 	}
@@ -148,7 +150,13 @@ func TestRun_Readback(t *testing.T) {
 		{"다른 대역 저장", &fake{mode: "wider"}, ErrReadbackMismatch, nil},
 		{"만료 짧게 저장", &fake{mode: "shorter"}, ErrReadbackMismatch, nil},
 		{"만료 없음으로 저장", &fake{mode: "noexpiry"}, ErrReadbackMismatch, nil},
-		{"기존 항목이 더 김", &fake{mode: "silent", preExist: &longer}, nil, nil},
+		{"기존 항목이 더 김", &fake{mode: "silent", preExist: &longer}, ErrReadbackMismatch, nil},
+		{"정상 저장이어도 더 긴 기존 항목이 남으면 실패", &fake{preExist: &longer}, ErrReadbackMismatch, nil},
+		{"기존 항목이 1초 더 김", &fake{preExist: &Entry{Prefix: longer.Prefix, ExpiresAt: t0.Add(24*time.Hour + time.Second)}}, ErrReadbackMismatch, nil},
+		{"만료 길게 저장", &fake{mode: "longer"}, ErrReadbackMismatch, nil},
+		{"기존 항목의 만료가 같음", &fake{mode: "silent", preExist: &Entry{Prefix: longer.Prefix, ExpiresAt: t0.Add(24 * time.Hour)}}, nil, nil},
+		{"기존 항목이 더 짧음", &fake{preExist: &Entry{Prefix: longer.Prefix, ExpiresAt: t0.Add(time.Hour)}}, nil, nil},
+		{"다른 대역의 항목이 더 김", &fake{preExist: &Entry{Prefix: netip.MustParsePrefix("198.51.100.7/32"), ExpiresAt: longer.ExpiresAt}}, nil, nil},
 		{"Add 오류", &fake{addErr: addErr}, addErr, nil},
 		{"List 오류", &fake{listErr: errors.New("읽기 실패")}, ErrReadbackMismatch, nil},
 		{"정상 저장이어도 만료 없는 항목이 같이 있으면 실패", &fake{preExist: &Entry{Prefix: longer.Prefix}}, ErrReadbackMismatch, nil},
@@ -162,6 +170,14 @@ func TestRun_Readback(t *testing.T) {
 		if c.f.adds != 1 {
 			t.Errorf("%s: Add %d회", c.name, c.f.adds)
 		}
+	}
+}
+
+// 기존 항목이 24시간 상한 안이어도 이번에 승인한 만료보다 늦으면 실패다.
+func TestRun_LongerThanRequestedWithinMaxTTL(t *testing.T) {
+	f := &fake{preExist: &Entry{Prefix: netip.MustParsePrefix("203.0.113.10/32"), ExpiresAt: t0.Add(2 * time.Hour)}}
+	if err := Run(ctx, f, "203.0.113.10", time.Hour, t0); !errors.Is(err, ErrReadbackMismatch) {
+		t.Fatalf("ErrReadbackMismatch 기대, 결과 %v", err)
 	}
 }
 
@@ -293,6 +309,25 @@ func TestGate_TwoPersonAndNoFalseSuccess(t *testing.T) {
 		}
 		if f.adds != 1 {
 			t.Fatalf("Add %d회", f.adds)
+		}
+	})
+
+	t.Run("더 긴 기존 항목이 남으면 성공으로 기록되지 않음", func(t *testing.T) {
+		f := &fake{preExist: &Entry{Prefix: netip.MustParsePrefix("203.0.113.10/32"), ExpiresAt: t0.Add(48 * time.Hour)}}
+		store := approval.NewMemStore()
+		g := approval.New(store, clock)
+		g.Register("block_ip", newHandler(t, f, &now))
+		propose(t, g, "p1", "203.0.113.10")
+		if _, err := g.Approve(ctx, "p1", "lead-a", ""); err != nil {
+			t.Fatal(err)
+		}
+		res, err := g.Approve(ctx, "p1", "lead-b", "")
+		if !errors.Is(err, ErrReadbackMismatch) || res.Executed {
+			t.Fatalf("더 긴 항목이 실패로 안 나옴: %+v %v", res, err)
+		}
+		rec, err := store.Get(ctx, "p1")
+		if err != nil || rec.RunErr == "" {
+			t.Fatalf("실패가 기록되지 않음: %+v %v", rec, err)
 		}
 	})
 

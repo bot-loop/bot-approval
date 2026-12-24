@@ -1,6 +1,7 @@
 package ipblock
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -94,7 +95,14 @@ func TestFileBlocklist_WithRun(t *testing.T) {
 	if err := Run(ctx, f, "203.0.113.0/24", time.Hour, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := Run(ctx, f, "203.0.113.0/24", 30*time.Minute, t0); err != nil {
-		t.Fatalf("이미 더 오래 막힌 대역은 성공: %v", err)
+	if err := Run(ctx, f, "203.0.113.0/24", 30*time.Minute, t0); !errors.Is(err, ErrReadbackMismatch) {
+		t.Fatalf("이미 더 오래 막힌 대역은 ErrReadbackMismatch 기대: %v", err)
+	}
+	got, err := f.List(ctx)
+	if err != nil || len(got) != 1 || !got[0].ExpiresAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("기존 항목의 만료가 바뀜: %+v %v", got, err)
+	}
+	if err := Run(ctx, f, "203.0.113.0/24", 2*time.Hour, t0); err != nil {
+		t.Fatalf("만료를 늘리는 차단은 성공: %v", err)
 	}
 }
