@@ -171,7 +171,11 @@ func Check(target string, allow []netip.Prefix) error {
 }
 
 // Run은 대상을 목록에 넣고, 목록을 다시 읽어 확인한다. Check를 통과한 대상만 받는다.
+// New를 거치지 않고 불러도 상한을 넘지 못하게 ttl을 목록에 넣기 전에 검사한다.
 func Run(ctx context.Context, l Blocklist, target string, ttl time.Duration, now time.Time) error {
+	if ttl <= 0 || ttl > maxTTL {
+		return fmt.Errorf("ipblock: TTL %s은 0 초과 %s 이하여야 함", ttl, maxTTL)
+	}
 	p, err := ParseTarget(target)
 	if err != nil {
 		return err
