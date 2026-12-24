@@ -172,6 +172,8 @@ func Check(target string, allow []netip.Prefix) error {
 
 // Run은 대상을 목록에 넣고, 목록을 다시 읽어 확인한다. Check를 통과한 대상만 받는다.
 // New를 거치지 않고 불러도 상한을 넘지 못하게 ttl을 목록에 넣기 전에 검사한다.
+// 같은 대역에 만료가 요청보다 늦은 항목이 남아 있으면 ErrReadbackMismatch다. 다른 승인으로
+// 들어간 차단일 수 있어 그 항목의 만료를 줄이지 않는다.
 func Run(ctx context.Context, l Blocklist, target string, ttl time.Duration, now time.Time) error {
 	if ttl <= 0 || ttl > maxTTL {
 		return fmt.Errorf("ipblock: TTL %s은 0 초과 %s 이하여야 함", ttl, maxTTL)
@@ -196,7 +198,11 @@ func Run(ctx context.Context, l Blocklist, target string, ttl time.Duration, now
 		if g.ExpiresAt.IsZero() {
 			return fmt.Errorf("%w: 만료 없는 항목", ErrReadbackMismatch)
 		}
-		if !g.ExpiresAt.Before(e.ExpiresAt) {
+		if g.ExpiresAt.After(e.ExpiresAt) {
+			return fmt.Errorf("%w: %s 항목의 만료(%s)가 승인한 만료(%s)보다 늦음", ErrReadbackMismatch, p,
+				g.ExpiresAt.UTC().Format(time.RFC3339), e.ExpiresAt.Format(time.RFC3339))
+		}
+		if g.ExpiresAt.Equal(e.ExpiresAt) {
 			found = true
 		}
 	}

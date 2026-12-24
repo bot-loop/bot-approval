@@ -153,6 +153,7 @@ APPROVAL_LISTEN=127.0.0.1:20080 APPROVAL_STORE=sqlite ... ./approval-gate
 - 만료 상한은 24시간이다. `bot-loop/ontology`의 `actions/block_ip.yaml`에 있는 `ttl` 상한(86400초)과 같다. `MaxTTL`로 더 낮출 수 있고 24시간을 넘기면 `ipblock.New`가 실패한다
 - `ipblock.Run`을 직접 불러도 TTL이 0 이하이거나 24시간을 넘으면 목록에 넣지 않고 오류를 돌려준다
 - 넣은 뒤 `Blocklist.List`로 다시 읽어 확인한다(readback)
+- 같은 대역에 만료가 요청보다 늦은 항목이 있으면 확인 실패다. 다른 승인으로 들어간 차단일 수 있어 기존 항목의 만료는 줄이지 않는다
 - 확인에 실패하면 `ErrReadbackMismatch`로 실패 처리하고 게이트는 성공으로 기록하지 않는다
 - 실제 장치는 `ipblock.Blocklist` 구현으로 붙인다
 - 파일 구현(`ipblock.FileBlocklist`)은 테스트와 로컬용이다
