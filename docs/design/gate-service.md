@@ -453,7 +453,7 @@ func (c *Client) Detail(rec approval.Record) (signature.ActionDetail, error)    
 - 응답의 `proposal_id`가 요청한 ID와 다르면 `ErrInvalidProposal`
 - 응답 본문 256KiB 상한. 리다이렉트를 따라가지 않음
 - 404는 `approval.ErrUnknownProposal`, 형식 오류는 `approval.ErrInvalidProposal`, 그 밖은 상태 코드만 적은 오류. 응답 본문을 오류에 넣지 않음
-- 다시 시도하지 않음. 마지막 승인 클릭 하나에 읽기가 3번(게이트 확인, 선점 뒤 확인, 인자)이고 이슈 액션은 소유 팀 확인까지 4번. 뒤의 두 번이 실패하면 새 제안이 필요함
+- 다시 시도하지 않음. 마지막 승인 클릭 하나에 읽기가 3번(게이트 확인, 선점 뒤 확인, 인자)이고 `create_issue`는 소유 팀 확인까지 4번, `close_issue`는 이슈 조회까지 5번. 뒤의 두 번이 실패하면 새 제안이 필요함
 
 요청자 규칙(`Proposal.RequestedBy`):
 
@@ -489,6 +489,7 @@ type Handler struct {
 - 이슈 대상의 소유 팀(#30): `create_issue`, `close_issue`는 위 판단에 더해 대상의 소유 팀 구성원인지도 봄(`internal/service/owners.go`의 `ownerRoles`)
   - 찾는 순서는 `bot-loop/ontology` `docs/design/domain-ontology.md` 「Issue의 소유 팀」. 값이 없으면 `ErrOwnerUnknown`(`ErrNotAllowed`를 감쌈, 코드 `owner_unknown`)
   - 인자는 `Signer.Card`로 다시 만든 카드에서 읽고 해시가 접수 때와 다르면 `ErrProposalChanged`. 그래서 이슈 액션의 클릭은 원본을 한 번 더 읽음
+  - `close_issue`의 이슈는 `internal/proposalapi/issue.go`가 읽음(#35). 온톨로지 API는 질의와 제안을 함께 맡는 서비스 하나라 제안 API의 주소와 키를 그대로 씀. 형식은 `docs/gate-api.md` 「이슈 조회 API 응답 형식」이고 `ontology#27`에 요청하는 값
   - 이 두 액션은 규칙 파일로 끌 수 없음. 정의에서 `role_scope`를 읽는 일은 #13
 - `ErrNotAllowed`가 아닌 오류는 `ErrRoleUnavailable`로 감싸 거부하고 `refused` 사건을 남김
 - 이 서비스의 구현은 규칙 파일의 목록을 보는 `fileRoles`. 온톨로지 권한 API 구현과 `role_at_decision`은 #14
@@ -621,6 +622,8 @@ type Delivery interface {
 | 자기 승인 금지 | `on_behalf_of`를 버리고 `requested_by`만 씀 | `TestProposal_RequesterRules`, `TestBinary_ProposeApproveSign` |
 | 역할 확인 실패 때 거부 | `ErrRoleUnavailable` 대신 통과 | `TestApprove_RoleCheckerDownRefuses`, `TestReject_RoleCheckerDownRefuses` |
 | 소유 팀을 모르는 이슈의 승인 거부(#30) | `lookup`의 거부 분기 삭제 | `TestInteractions_IssueOwner`, `TestOwnerRoles_CloseIssue` |
+| `close_issue`의 소유 팀을 온톨로지에서 읽음(#35) | `cmd/approval-gate/main.go`의 `Issues` 연결 삭제 | `TestBinary_CloseIssue` |
+| 낡은 이슈로 소유 팀을 정하지 않음(#35) | `stale` 검사 삭제 | `TestIssue_Refuses`, `TestBinary_CloseIssue` |
 | 접수 때 고정한 카드로만 승인 | 다시 접수할 때 카드 해시를 비교하지 않음 | `TestProposals_RepeatWithChangedCard` |
 | 연결이 끊겨도 서명과 전달을 마침 | `WithoutCancel` 삭제 | `TestInteractions_FinishesAfterClientLeaves` |
 | 기록 오류 때도 발급한 문서 전달 | 오류가 있으면 전달하지 않음 | `TestInteractions_DeliversWhenFinishFails` |

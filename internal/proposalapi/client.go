@@ -1,4 +1,4 @@
-// Package proposalapi는 온톨로지 제안 API에서 제안 내용을 읽는다. 응답 형식은 docs/gate-api.md에 적는다.
+// Package proposalapi는 온톨로지 API에서 제안 내용과 이슈를 읽는다. 응답 형식은 docs/gate-api.md에 적는다.
 package proposalapi
 
 import (
@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	// Caller는 제안 API를 부를 때 쓰는 호출자 이름이다.
+	// Caller는 온톨로지 API를 부를 때 쓰는 호출자 이름이다.
 	Caller = "approval"
 
 	defaultTimeout = 2 * time.Second
@@ -37,7 +37,7 @@ type Config struct {
 	Now     func() time.Time
 }
 
-// Client는 제안 API 클라이언트다. 다시 시도하지 않는다.
+// Client는 온톨로지 API 클라이언트다. 다시 시도하지 않는다.
 type Client struct {
 	base string
 	key  reqauth.Key
@@ -124,38 +124,47 @@ func invalid(reason string) error {
 	return fmt.Errorf("%w: %s", approval.ErrInvalidProposal, reason)
 }
 
-func (c *Client) fetch(ctx context.Context, id string) (approval.Proposal, signature.ActionDetail, error) {
-	var (
-		none   approval.Proposal
-		detail signature.ActionDetail
-	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v1/proposals/"+url.PathEscape(id), nil)
+// get은 GET 하나를 서명해 보내고 200 응답을 out에 읽는다. 404는 missing이고, 응답 형식 오류는 malformed를 감싼다.
+func (c *Client) get(ctx context.Context, path string, missing, malformed error, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
-		return none, detail, err
+		return err
 	}
 	reqauth.Sign(req, nil, Caller, c.key, c.now())
 	res, err := c.http.Do(req)
 	if err != nil {
-		return none, detail, err
+		return err
 	}
 	defer res.Body.Close() //nolint:errcheck // 읽기만 한 본문
 	switch res.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return none, detail, approval.ErrUnknownProposal
+		return missing
 	default:
-		return none, detail, fmt.Errorf("제안 API 응답 상태 %d", res.StatusCode)
+		return fmt.Errorf("온톨로지 API 응답 상태 %d", res.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxBodyBytes+1))
 	if err != nil {
-		return none, detail, err
+		return err
 	}
 	if len(body) > maxBodyBytes {
-		return none, detail, invalid("응답 본문이 상한을 넘음")
+		return fmt.Errorf("%w: 응답 본문이 상한을 넘음", malformed)
 	}
-	var r response
-	if err := json.Unmarshal(body, &r); err != nil {
-		return none, detail, invalid("응답 형식 오류")
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("%w: 응답 형식 오류", malformed)
+	}
+	return nil
+}
+
+func (c *Client) fetch(ctx context.Context, id string) (approval.Proposal, signature.ActionDetail, error) {
+	var (
+		none   approval.Proposal
+		detail signature.ActionDetail
+		r      response
+	)
+	err := c.get(ctx, "/v1/proposals/"+url.PathEscape(id), approval.ErrUnknownProposal, approval.ErrInvalidProposal, &r)
+	if err != nil {
+		return none, detail, err
 	}
 	if r.ProposalID == nil || r.ActionType == nil || r.ActionTypeVersion == nil || r.Target == nil ||
 		r.Params == nil || r.Attachments == nil || r.Reason == nil || r.BoundSHA == nil ||

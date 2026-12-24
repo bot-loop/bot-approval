@@ -132,7 +132,7 @@ func run(ctx context.Context, log *slog.Logger) (err error) {
 	}
 
 	handler, err := service.New(service.Deps{
-		States: states, Source: source, Signer: signer, Files: files, Recorder: recorder,
+		States: states, Source: source, Issues: source, Signer: signer, Files: files, Recorder: recorder,
 		AppID: cfg.SlackAppID, CallerKeys: secrets.CallerKeys, Delivery: delivery, Log: log,
 	})
 	if err != nil {

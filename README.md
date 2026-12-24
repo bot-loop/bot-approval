@@ -31,12 +31,11 @@
 ## 아직 없는 것
 
 - Slack Events API(`event_id`), 카드 전송, 결과 알림(`Worker.Report` 훅만 있음)
-- 온톨로지 제안 API와 접수 호출. `approval-gate`의 읽기 쪽만 있고 형식은 [docs/gate-api.md](docs/gate-api.md)의 제안
+- 온톨로지의 제안 API, 이슈 조회 API와 접수 호출. `approval-gate`의 읽기 쪽만 있고 형식은 [docs/gate-api.md](docs/gate-api.md)의 제안
 - 승인 문서 폴더를 읽어 실행하는 `bot-guard` 명령
 - 컨테이너 이미지와 OCI 차트
 - 액션 정의를 온톨로지에서 읽기, 서명 직전 검증 규칙, 클릭 시점의 온톨로지 권한 확인. 지금은 규칙 파일의 고정 명단이 승인자를 정하고 역할 회수는 재시작해야 반영됨
 - 이슈 밖의 `role_scope: target_owner` 액션(`open_pr`, `mute_alert`, 배포 등)의 소유 팀 확인(#13). 규칙 파일의 명단만 본다
-- 온톨로지에서 `Issue` 객체를 읽어 `close_issue`의 소유 팀을 찾는 일
 - 실제 차단 장치 연동, 만료 지난 항목 청소와 해제, 배포 승인·이슈 생성 실행: `bot-guard` 실행기 담당
 
 ## 저장소
@@ -116,7 +115,7 @@ APPROVAL_LISTEN=127.0.0.1:20080 APPROVAL_STORE=sqlite ... ./approval-gate
 | `APPROVAL_OWNERS_FILE` | 액션에 `create_issue`나 `close_issue`가 있을 때 | 이슈 대상의 소유 팀 |
 | `APPROVAL_SLACK_APP_ID` | 예 | 승인 앱의 `api_app_id` |
 | `APPROVAL_CALLER_KEYS_FILE`, `_ENV` | 하나 | 비밀값. `{"ontology":["<16진 64자>"],"runtime":["<16진 64자>"]}` |
-| `APPROVAL_PROPOSAL_API_URL` | 예 | `https://...`(루프백만 `http`) |
+| `APPROVAL_PROPOSAL_API_URL` | 예 | 온톨로지 API 주소. 제안과 `close_issue`의 이슈를 여기서 읽음. `https://...`(루프백만 `http`) |
 | `APPROVAL_PROPOSAL_API_KEY_FILE`, `_ENV` | 하나 | 비밀값. 16진 64자 |
 | `APPROVAL_PROPOSAL_API_CA_FILE` | 아니오 | PEM. 사내 CA |
 | `APPROVAL_OUTBOX_DIR` | 예 | 있는 폴더. 다른 사용자(other) 권한 없음 |
@@ -140,7 +139,8 @@ APPROVAL_LISTEN=127.0.0.1:20080 APPROVAL_STORE=sqlite ... ./approval-gate
 
 - 소유 팀을 찾는 순서는 `bot-loop/ontology`의 `docs/design/domain-ontology.md` 「Issue의 소유 팀」을 따른다. `jira_project_owners`는 그 문서의 `config.jira_project_owners`다
 - 어느 단계든 값이 없으면 `owner_unknown`으로 거부한다. 저장소 이름은 대소문자까지 같아야 한다
-- `close_issue`는 온톨로지 `Issue` 객체를 읽어야 소유 팀을 안다. 읽는 코드가 아직 없어 모두 `owner_unknown`이다
+- `close_issue`는 클릭할 때마다 온톨로지에서 `Issue` 객체를 읽어 소유 팀을 찾는다(`internal/proposalapi`). 주소, 키, CA는 제안 API와 같은 설정을 쓰고 형식은 [docs/gate-api.md](docs/gate-api.md) 「이슈 조회 API 응답 형식」이다
+- 온톨로지에 없는 이슈는 `owner_unknown`으로 거부한다. 응답이 없거나 형식이 틀리거나 신선도 목표를 넘긴(`stale`) 이슈는 `role_unavailable`이고 다시 누를 수 있다
 - `repo_owned_by`와 `team_members`는 온톨로지 권한 API(#14)가 생기기 전까지 쓰는 사본이다. CODEOWNERS나 팀이 바뀌면 파일을 고치고 재시작한다
 
 ## IP 차단

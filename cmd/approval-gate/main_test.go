@@ -34,10 +34,14 @@ const (
 	dave  = "U0004"
 
 	actionsJSON = `[{"action":"create_issue","version":"0123456789abcdef","description":"이슈를 만든다","risk":"medium",` +
-		`"revert_kind":"action","revert_action":"close_issue","params":[{"name":"tracker","type":"enum"},{"name":"container","type":"string"},{"name":"title","type":"string"},{"name":"labels","type":"string_list"}]}]`
-	rulesJSON  = `{"create_issue":{"min_approvals":2,"approvers":["person:alice","person:bob","person:carol","person:dave"]}}`
+		`"revert_kind":"action","revert_action":"close_issue","params":[{"name":"tracker","type":"enum"},{"name":"container","type":"string"},{"name":"title","type":"string"},{"name":"labels","type":"string_list"}]},` +
+		`{"action":"close_issue","version":"fedcba9876543210","description":"만든 이슈를 닫는다","risk":"medium",` +
+		`"revert_kind":"none","revert_action":"","params":[{"name":"issue","type":"object_ref"}]}]`
+	rulesJSON = `{"create_issue":{"min_approvals":2,"approvers":["person:alice","person:bob","person:carol","person:dave"]},` +
+		`"close_issue":{"min_approvals":2,"approvers":["person:alice","person:bob","person:carol","person:dave"]}}`
 	usersJSON  = `{"T0001/U0001":"person:alice","T0001/U0002":"person:bob","T0001/U0003":"person:carol","T0001/U0004":"person:dave"}`
-	ownersJSON = `{"repo_owned_by":{"bot-loop/bot-guard":"team:devex"},"team_members":{"team:devex":["person:alice","person:bob","person:carol","person:dave"]}}`
+	ownersJSON = `{"jira_project_owners":{"PROJ":"team:devex"},"repo_owned_by":{"bot-loop/bot-guard":"team:devex","bot-loop/other":"team:other"},` +
+		`"team_members":{"team:devex":["person:alice","person:bob","person:carol","person:dave"],"team:other":["person:dave"]}}`
 
 	reasonMark = "reason-mark-7f3a"
 	paramMark  = "param-mark-91c2"
@@ -105,7 +109,7 @@ func newHarness(t *testing.T) *harness {
 		}
 	}
 
-	origin := httptest.NewTLSServer(http.HandlerFunc(h.serveProposal))
+	origin := httptest.NewTLSServer(http.HandlerFunc(h.serveOrigin))
 	t.Cleanup(origin.Close)
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.traces.Add(1)
@@ -152,14 +156,33 @@ func (h *harness) setReason(s string) {
 	h.reason = s
 }
 
-// serveProposal은 가짜 제안 API다. 인자는 정의와 다른 순서로 준다.
-func (h *harness) serveProposal(w http.ResponseWriter, r *http.Request) {
+// originIssues는 가짜 온톨로지에 있는 이슈다. close-<이름> 제안이 issue:<이름>을 닫는다.
+var originIssues = map[string]string{
+	"owned": `{"id":"issue:owned","tracker":"github","key":"bot-loop/bot-guard#1","repo":"bot-loop/bot-guard","stale":false}`,
+	"jira":  `{"id":"issue:jira","tracker":"jira","key":"PROJ-12","repo":"","stale":false}`,
+	"other": `{"id":"issue:other","tracker":"github","key":"bot-loop/other#1","repo":"bot-loop/other","stale":false}`,
+	"stale": `{"id":"issue:stale","tracker":"github","key":"bot-loop/bot-guard#2","repo":"bot-loop/bot-guard","stale":true}`,
+}
+
+// serveOrigin은 가짜 제안 API와 이슈 조회 API다. 인자는 정의와 다른 순서로 준다.
+func (h *harness) serveOrigin(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	caller, err := reqauth.Verify(map[string][]reqauth.Key{"approval": {h.keys["approval"]}}, r, nil, time.Now())
 	if err != nil || caller != "approval" {
 		h.badOrigin = errors.Join(h.badOrigin, err)
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if name, ok := strings.CutPrefix(r.URL.Path, "/v1/issues/issue:"); ok && originIssues[name] != "" {
+		_, _ = io.WriteString(w, originIssues[name])
+		return
+	}
+	if name, ok := strings.CutPrefix(r.URL.Path, "/v1/proposals/close-"); ok {
+		_, _ = io.WriteString(w, `{"proposal_id":"close-`+name+`","action_type":"close_issue","action_type_version":"fedcba9876543210",`+
+			`"target":"issue:`+name+`","params":{"issue":"issue:`+name+`"},"attachments":[],"reason":"고침","bound_sha":"",`+
+			`"requested_by":"bot:ops-board","on_behalf_of":"person:carol","expires_at":`+strconv.FormatInt(h.expires, 10)+
+			`,"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}`)
 		return
 	}
 	if r.URL.Path != "/v1/proposals/prop-0001" {
@@ -276,7 +299,12 @@ func (p *process) send(caller, path, body string) (int, string, error) {
 
 func (p *process) propose() (int, string) {
 	p.h.t.Helper()
-	code, body, err := p.send(service.CallerOntology, "/v1/proposals", `{"proposal_id":"prop-0001"}`)
+	return p.proposeID("prop-0001")
+}
+
+func (p *process) proposeID(id string) (int, string) {
+	p.h.t.Helper()
+	code, body, err := p.send(service.CallerOntology, "/v1/proposals", `{"proposal_id":"`+id+`"}`)
 	if err != nil {
 		p.h.t.Fatal(err)
 	}
@@ -312,12 +340,13 @@ func want(t *testing.T, code int, body string, wantCode int, wantBody string) {
 func buttonValue(t *testing.T, body string) string {
 	t.Helper()
 	var v struct {
+		ProposalID string `json:"proposal_id"`
 		CardSHA256 string `json:"card_sha256"`
 	}
 	if err := json.Unmarshal([]byte(body), &v); err != nil || v.CardSHA256 == "" {
 		t.Fatalf("접수 응답 %s %v", body, err)
 	}
-	return v.CardSHA256 + ":prop-0001"
+	return v.CardSHA256 + ":" + v.ProposalID
 }
 
 func documents(t *testing.T, dir string) [][]byte {
@@ -421,6 +450,52 @@ func flow(t *testing.T, h *harness) string {
 
 func TestBinary_ProposeApproveSign(t *testing.T) {
 	flow(t, newHarness(t))
+}
+
+// 온톨로지에서 읽은 이슈의 소유 팀 구성원만 close_issue를 승인할 수 있다.
+func TestBinary_CloseIssue(t *testing.T) {
+	h := newHarness(t)
+	p := h.start(h.env)
+	card := func(name string) string {
+		t.Helper()
+		code, body := p.proposeID("close-" + name)
+		if code != 201 {
+			t.Fatalf("%s 접수 %d %s\n%s", name, code, body, p.log)
+		}
+		return buttonValue(t, body)
+	}
+	recorded := `{"outcome":"recorded","code":"","approvals":1,"required":2}`
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+	}{
+		{"jira", 200, recorded},
+		{"other", 200, `{"outcome":"refused","code":"not_allowed","approvals":0,"required":2}`},
+		{"missing", 200, `{"outcome":"refused","code":"owner_unknown","approvals":0,"required":2}`},
+		{"stale", 503, `{"code":"role_unavailable"}`},
+	} {
+		if code, body := p.approve(alice, card(tc.name)); code != tc.code || body != tc.body {
+			t.Errorf("%s: %d %s, 원하는 값 %d %s", tc.name, code, body, tc.code, tc.body)
+		}
+	}
+
+	value := card("owned")
+	code, body := p.approve(alice, value)
+	want(t, code, body, 200, recorded)
+	code, body = p.approve(bob, value)
+	want(t, code, body, 200, `{"outcome":"signed","code":"","approvals":2,"required":2}`)
+	docs := documents(t, h.outbox)
+	if len(docs) != 1 {
+		t.Fatalf("문서 %d개", len(docs))
+	}
+	if got := h.verify(docs[0]); got.Action != "close_issue" || got.Target != "issue:owned" {
+		t.Fatalf("승인 문서 %s %s", got.Action, got.Target)
+	}
+	p.stop()
+	if h.badOrigin != nil {
+		t.Fatalf("온톨로지 요청 서명: %v", h.badOrigin)
+	}
 }
 
 func TestBinary_LogsHideSecretsAndContent(t *testing.T) {
