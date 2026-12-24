@@ -56,6 +56,12 @@ func TestIssue_Refuses(t *testing.T) {
 		"낡은 이슈":   {200, rep(`"stale":false`, `"stale":true`), false},
 		"JSON 아님": {200, "<html>secret-marker</html>", false},
 		"상한 초과":   {200, goodIssue + strings.Repeat(" ", maxBodyBytes), false},
+		// 필요한 필드를 다 읽은 뒤에 난 디코드 오류. 필드 누락 검사로는 걸러지지 않는다.
+		"stale이 문자열": {200, rep(`"stale":false`, `"stale":"true"`), false},
+		"뒤에 온 stale": {200, rep(`"title":"제목"`, `"stale":true`), false},
+		"뒤에 온 repo":  {200, rep(`"title":"제목"`, `"repo":"bot-loop/other"`), false},
+		"잘린 JSON":    {200, strings.TrimSuffix(goodIssue, "}"), false},
+		"JSON 뒤 글자":  {200, goodIssue + "x", false},
 	}
 	for _, field := range []string{"id", "tracker", "key", "repo", "stale"} {
 		cases["빠진 "+field] = response{200, rep(`"`+field+`":`, `"x_`+field+`":`), false}

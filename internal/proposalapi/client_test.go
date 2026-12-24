@@ -94,6 +94,7 @@ func TestProposal_RejectsBadResponse(t *testing.T) {
 	cases := map[string]string{
 		"다른 ID":       rep("prop-0001", "prop-0002"),
 		"중복 키":        rep(`"reason":"p95 3초"`, `"reason":"p95 3초","reason":"x"`),
+		"뒤에 온 중복 키":   rep(`"status":"pending"`, `"reason":"x"`),
 		"첨부 null":     rep(`[{"name":"a.txt","sha256":"00","size":1}]`, `[null]`),
 		"정수 아님":       rep("1800003600", "1.5"),
 		"객체 params 값": rep(`"labels":["p1"]`, `"labels":{}`),
