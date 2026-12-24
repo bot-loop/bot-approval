@@ -8,7 +8,7 @@
 | `runtime` | `POST /v1/interactions` | 승인·거절 버튼 전달 |
 | 없음(인증 없음) | `GET /healthz`, `GET /readyz` | 살아 있는지, 저장소를 읽는지 |
 
-`approval-gate`가 부르는 것: 제안 API `GET /v1/proposals/<ID>`(호출자 `approval`).
+`approval-gate`가 부르는 것(호출자 `approval`): 온톨로지의 제안 API `GET /v1/proposals/<ID>`, 이슈 조회 API `GET /v1/issues/<Issue 객체 ID>`.
 
 ## 요청 서명
 
@@ -82,7 +82,7 @@ v1=f3664c7f8674c8481cb04aaef20db9de438be42eb7081727ddda2595d289389f
 | 200 | `recorded` | | 승인을 기록함. 수가 모자람 |
 | 200 | `signed` | | 승인 문서를 발급하고 전달함 |
 | 200 | `rejected` | | 거절함. `approvals`, `required`는 0 |
-| 200 | `refused` | `self_approval`, `not_allowed`, `owner_unknown`, `duplicate_click`, `already_executed`, `rejected`, `card_mismatch`, `sha_mismatch`, `expired`, `other` | 게이트가 거부함. `owner_unknown`은 이슈 대상의 소유 팀이 설정에 없어 아무도 승인·거절할 수 없음 |
+| 200 | `refused` | `self_approval`, `not_allowed`, `owner_unknown`, `duplicate_click`, `already_executed`, `rejected`, `card_mismatch`, `sha_mismatch`, `expired`, `other` | 게이트가 거부함. `owner_unknown`은 이슈 대상의 소유 팀이 설정에 없거나 온톨로지에 이슈가 없어 아무도 승인·거절할 수 없음 |
 | 200 | `failed` | `sign_failed`, `delivery_failed` | 제안이 처리됨으로 끝남. 새 제안이 필요함 |
 | 403 | | `wrong_app` | `api_app_id`가 승인 앱과 다름 |
 | 403 | | `unknown_user` | 사용자 파일에 없는 `<팀 ID>/<사용자 ID>` |
@@ -106,6 +106,23 @@ v1=f3664c7f8674c8481cb04aaef20db9de438be42eb7081727ddda2595d289389f
 - `create_issue`의 `target`은 `params.container`와, `close_issue`의 `target`은 `params.issue`와 같아야 함. 다르면 클릭이 `owner_unknown`으로 거부됨
 - 없는 제안은 404. 다시 시도하지 않음(요청 시간 제한 2초)
 - 요청자 규칙: `bot:`과 `person:` `on_behalf_of`면 그 사람, `bot:`이고 빈 값이면 봇, `person:`이고 빈 값이나 같은 값이면 그 사람. 그 밖은 `invalid_proposal`
+
+## 이슈 조회 API 응답 형식
+
+`close_issue`를 누를 때 소유 팀을 찾으려고 한 번 읽는다. 주소와 키는 제안 API와 같다. 온톨로지 질의 API(`bot-loop/ontology#27`)가 아직 없어 이 저장소의 제안이다.
+
+`GET /v1/issues/issue:I_kwDOexample`
+
+```json
+{"id":"issue:I_kwDOexample","tracker":"github","key":"bot-loop/bot-guard#1","repo":"bot-loop/bot-guard","stale":false}
+```
+
+- 다섯 필드 모두 필수, `null`과 중복 키 거부, 모르는 필드는 무시. `id`는 요청한 값과 같아야 함
+- `tracker`, `key`는 `Issue` 객체의 속성. `repo`는 `issue_in`이 가리키는 `Repo`의 `full_name`이고 링크가 없으면(Jira 포함) 빈 글자
+- `stale`은 신선도 목표를 넘겼는지. 참이면 `role_unavailable`로 거부함. 다른 저장소나 프로젝트로 옮긴 이슈를 옛 소유 팀이 승인하는 일을 막음
+- 없거나 지워졌거나 `approval`이 볼 수 없는 이슈는 404. 클릭은 `owner_unknown`으로 거부됨
+- 404가 아닌 오류와 형식 오류는 `role_unavailable`. 다시 시도하지 않음(요청 시간 제한 2초, 본문 256KiB 이하, 리다이렉트는 따라가지 않음)
+- ID는 `^issue:[A-Za-z0-9_=-]+$`. 다르면 부르지 않고 `owner_unknown`
 
 ## 승인 문서 전달
 
