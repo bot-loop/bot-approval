@@ -37,6 +37,7 @@ var (
 
 const (
 	// maxTTL은 bot-loop/ontology actions/block_ip.yaml의 ttl max(86400초)와 같다.
+	// TestMaxTTL_MatchesDefinition이 대조한다.
 	maxTTL = 24 * time.Hour
 	// entryReason은 Entry.Reason에 넣는 고정 문자열이다. 핸들러가 대상 문자열만 받으므로
 	// 제안 ID와의 연결은 실행 기록이 맡는다.

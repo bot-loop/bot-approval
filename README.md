@@ -151,6 +151,8 @@ APPROVAL_LISTEN=127.0.0.1:20080 APPROVAL_STORE=sqlite ... ./approval-gate
 - 사설·예약·너무 넓은 대역과 허용 목록 대역은 실행 직전에 거절한다
 - 차단 항목에는 만료를 반드시 넣는다
 - 만료 상한은 24시간이다. `bot-loop/ontology`의 `actions/block_ip.yaml`에 있는 `ttl` 상한(86400초)과 같다. `MaxTTL`로 더 낮출 수 있고 24시간을 넘기면 `ipblock.New`가 실패한다
+- `TestMaxTTL_MatchesDefinition`이 상한과 정의 사본(`ipblock/testdata/block_ip.yaml`)의 `ttl` 상한을 대조한다. CI는 `bot-loop/ontology` main의 정의로도 대조하고 값이 다르거나 정의를 받지 못하면 실패한다
+- 사본은 `bot-loop/ontology` 커밋 `bad483ed693ee09c0846a1deaf65b0d1320f8bd9`의 파일이다. 상한이 바뀌면 `maxTTL`, 사본, 이 커밋을 함께 바꾼다
 - `ipblock.Run`을 직접 불러도 TTL이 0 이하이거나 24시간을 넘으면 목록에 넣지 않고 오류를 돌려준다
 - 넣은 뒤 `Blocklist.List`로 다시 읽어 확인한다(readback)
 - 같은 대역에 만료가 요청보다 늦은 항목이 있으면 확인 실패다. 다른 승인으로 들어간 차단일 수 있어 기존 항목의 만료는 줄이지 않는다
@@ -300,6 +302,8 @@ gofmt -l .
 go vet -tags integration ./...
 golangci-lint run --build-tags=integration
 go test -race -tags integration ./...
+curl -fsSL -o /tmp/block_ip.yaml https://raw.githubusercontent.com/bot-loop/ontology/main/actions/block_ip.yaml
+BLOCK_IP_DEFINITION=/tmp/block_ip.yaml go test -count=1 ./ipblock
 ```
 
 - `integration` 태그 테스트는 Docker로 `postgres:18` 컨테이너를 띄우고 끝나면 지운다. Docker가 없으면 실패한다

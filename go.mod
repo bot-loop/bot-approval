@@ -8,6 +8,7 @@ require (
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
+	go.yaml.in/yaml/v4 v4.0.0
 	modernc.org/sqlite v1.64.0
 )
 
