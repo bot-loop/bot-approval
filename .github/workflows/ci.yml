@@ -23,6 +23,8 @@ jobs:
           args: --build-tags=integration
       # Postgres 저장소 테스트는 러너의 Docker로 컨테이너를 띄운다
       - run: go test -race -tags integration ./...
+      - name: 배포 도구로 마이그레이션 적용
+        run: tests/migrations.sh
       # 정의 사본이 낡아도 상한 차이를 잡도록 ontology main의 정의로 한 번 더 대조한다
       - name: block_ip 정의 대조
         env:

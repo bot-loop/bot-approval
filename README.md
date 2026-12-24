@@ -66,6 +66,7 @@ Postgres는 여러 프로세스가 같은 상태를 쓸 때 고른다.
 
 - 표는 `migrations/`의 SQL을 마이그레이션 역할로 번호순으로 먼저 적용한다. 서비스는 DDL을 실행하지 않고, 표나 열(`0002_approval_card.sql`, `0003_approval_content_hash.sql`)이 없으면 `Open`이 실패한다
 - `0003_approval_content_hash.sql`은 내용 해시 열을 더하고, `0004_drop_proposal_content.sql`은 제안 내용 열을 지운다
+- 열이나 표를 지우는 파일은 첫 SQL 앞에 `-- bot-migrate: contract after=<번호>`를 적는다. 없으면 배포 도구 `bot-migrate`가 적용을 거부한다([마이그레이션 계약](https://github.com/bot-loop/bot-deploy/blob/main/docs/design/tasks/dp-migrate.md))
 - 서비스 역할에 필요한 권한
 
 | 표 | 권한 |
@@ -302,8 +303,10 @@ gofmt -l .
 go vet -tags integration ./...
 golangci-lint run --build-tags=integration
 go test -race -tags integration ./...
+tests/migrations.sh
 curl -fsSL -o /tmp/block_ip.yaml https://raw.githubusercontent.com/bot-loop/ontology/main/actions/block_ip.yaml
 BLOCK_IP_DEFINITION=/tmp/block_ip.yaml go test -count=1 ./ipblock
 ```
 
 - `integration` 태그 테스트는 Docker로 `postgres:18` 컨테이너를 띄우고 끝나면 지운다. Docker가 없으면 실패한다
+- `tests/migrations.sh`는 커밋을 고정한 `bot-migrate`로 `migrations/`를 적용해 파일 검사와 확장·축소 순서를 확인한다. `docker`, `go`, `openssl`이 필요하다

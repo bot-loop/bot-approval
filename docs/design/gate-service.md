@@ -146,10 +146,11 @@ ALTER TABLE approval_proposals
     ALTER COLUMN trace_parent DROP NOT NULL;
 ```
 
-`migrations/0004_drop_proposal_content.sql`: 같은 여섯 열을 `DROP COLUMN`
+`migrations/0004_drop_proposal_content.sql`: 같은 여섯 열을 `DROP COLUMN`. 첫 SQL 앞에 `-- bot-migrate: contract after=0003`을 적음(#37)
 
 - 파일을 나누는 이유: `bot-deploy#23`이 확장 뒤 축소 순서를 요구함. 0003만 적용된 DB에서도 새 코드가 돎
 - 0003과 0004를 같은 배포에 넣어도 됨. 이 표에 쓰는 실행 파일이 아직 나간 적이 없음. #21이 배포된 뒤의 열 삭제는 한 판을 건너서 함
+- `bot-migrate`는 처음 배포하는 DB에만 0003과 0004를 함께 적용함. 앞 배포의 기록이 있으면 0003이 그 기록에 있어야 0004를 적용함. `tests/migrations.sh`가 확인함(#37)
 - `pgstore.Open`의 확인 질의는 `content_sha256`을 읽음. 0003이 빠진 DB면 시작하지 않음
 - 옛 행은 `content_sha256`이 비어 있어 클릭이 `ErrProposalChanged`로 끝남. 새 제안을 만듦
 - Postgres의 `DROP COLUMN`은 값을 바로 지우지 않음. 기존 행이 갱신되거나 표를 다시 쓸 때 사라짐. 운영 데이터가 없는 지금은 추가 작업이 없음
