@@ -59,8 +59,8 @@ func (o Owners) check() error {
 			return fmt.Errorf("team_members의 키 %q는 team:<slug>여야 함", team)
 		}
 		for _, who := range members {
-			if !isPerson(who) {
-				return fmt.Errorf("team_members %q의 값은 %s로 시작해야 함", team, personPrefix)
+			if err := checkPerson(who); err != nil {
+				return fmt.Errorf("team_members %q의 값 %w", team, err)
 			}
 		}
 	}

@@ -133,8 +133,10 @@ APPROVAL_LISTEN=127.0.0.1:20080 APPROVAL_STORE=sqlite ... ./approval-gate
 |---|---|---|
 | 액션 | `[{"action":"create_issue","version":"0123456789abcdef","description":"이슈를 만든다","risk":"medium","revert_kind":"action","revert_action":"close_issue","params":[{"name":"title","type":"string"}]}]` | `signature.NewActionDefs`. `bot-guard`가 고정한 정의와 값이 같아야 함 |
 | 규칙 | `{"create_issue":{"min_approvals":1,"approvers":["person:alice"]}}` | 액션 이름 집합이 액션 파일과 같음. `min_approvals` 1~16, `risk: high`면 2 이상 |
-| 사용자 | `{"T0001/U0001":"person:alice"}` | 값은 `person:`으로 시작 |
+| 사용자 | `{"T0001/U0001":"person:alice"}` | 값은 `person:<id>` |
 | 소유 팀 | `{"jira_project_owners":{"PROJ":"team:devex"},"repo_owned_by":{"bot-loop/bot-guard":"team:devex"},"team_members":{"team:devex":["person:alice"]}}` | 저장소는 `<소유자>/<저장소>`, Jira는 프로젝트 키, 팀은 `team:<slug>`. 소유 팀마다 `team_members`에 한 명 이상 |
+
+규칙, 사용자, 소유 팀 파일의 `person:<id>`는 접두사까지 128바이트 이하이고 제어 문자와 쉼표가 없어야 한다. 승인 문서의 승인자 규칙([docs/approval-v2.md](docs/approval-v2.md))과 같고, 어긋나면 시작하지 않는다.
 
 이슈 액션(`create_issue`, `close_issue`)은 규칙 파일의 `approvers`이면서 대상의 소유 팀 구성원인 사람만 승인하거나 거절한다.
 

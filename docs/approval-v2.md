@@ -26,7 +26,7 @@
 | 3 | `target` | 문자열 | 1~1024바이트, 제어 문자 없음 | `length_or_control` |
 | 4 | `reason` | 문자열 | 0~4096바이트 | `length` |
 | 5 | `bound_sha` | 문자열 | 빈 문자열 또는 소문자 16진 40자·64자 | `format` |
-| 6 | `approvers` | 문자열 배열 | 1~16개, 각 1~128바이트, 제어 문자 없음, 서로 다름 | `count`, `length_or_control`, `duplicate`, `policy` |
+| 6 | `approvers` | 문자열 배열 | 1~16개, 각 1~128바이트, 제어 문자와 쉼표 없음, 서로 다름 | `count`, `length_or_control`, `comma`, `duplicate`, `policy` |
 | 7 | `approved_at` | 정수 | Unix 초, 0 초과 | `not_positive` |
 | 8 | `expires_at` | 정수 | `approved_at` 초과, `approved_at + max_ttl_secs` 이하 | `not_after_approved_at`, `exceeds_max_ttl` |
 | 9 | `nonce` | 문자열 | 소문자 16진 32자 | `format` |
@@ -38,6 +38,7 @@
 | 15 | `card_sha256` | 문자열 | 소문자 16진 64자. 승인자에게 보여 준 카드의 해시 | `format` |
 
 - 길이는 UTF-8 바이트 수다. UTF-8이 아닌 문자열은 발급하지 않고 검증에서도 거부한다
+- 승인자 이름에 쉼표를 받지 않는다. 실행 기록의 `bot.approved_by`가 이름을 쉼표로 이어 적는다. 중복은 모든 이름의 길이, 제어 문자, 쉼표를 본 뒤에 검사한다
 - 필드 검사는 표 순서대로 하고 첫 위반을 돌려준다. `policy` 검사는 `action_type_version` 형식을 확인한 뒤라 맨 끝에 한다
 
 ### params

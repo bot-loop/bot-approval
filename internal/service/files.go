@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -59,8 +58,15 @@ func readJSON(path string, out any) error {
 	return nil
 }
 
-func isPerson(id string) bool {
-	return strings.HasPrefix(id, personPrefix) && len(id) > len(personPrefix)
+// checkPerson은 id가 person:<id> 모양이고 승인 문서의 승인자 규칙에 맞는지 본다.
+func checkPerson(id string) error {
+	if !strings.HasPrefix(id, personPrefix) || len(id) == len(personPrefix) {
+		return fmt.Errorf("%q는 %s<id>여야 함", id, personPrefix)
+	}
+	if err := signature.CheckApproverName(id); err != nil {
+		return fmt.Errorf("%q: %w", id, err)
+	}
+	return nil
 }
 
 // LoadFiles는 액션, 규칙, 사용자, 소유 팀 파일을 읽고 서로 맞는지 검사한다.
@@ -100,8 +106,8 @@ func LoadFiles(actionsPath, rulesPath, usersPath, ownersPath string) (Files, err
 		return Files{}, err
 	}
 	for slackID, person := range f.Users {
-		if !isPerson(person) {
-			return Files{}, fmt.Errorf("%s: %q의 값은 %s로 시작해야 함", usersPath, slackID, personPrefix)
+		if err := checkPerson(person); err != nil {
+			return Files{}, fmt.Errorf("%s: %q의 값 %w", usersPath, slackID, err)
 		}
 	}
 	if f.Owners, err = loadOwners(ownersPath, f.Rules); err != nil {
@@ -129,8 +135,11 @@ func checkRules(rules map[string]Rule, highRisk map[string]bool) error {
 			return fmt.Errorf("%q의 approvers가 min_approvals보다 적음", action)
 		}
 		for i, who := range r.Approvers {
-			if !isPerson(who) || slices.Contains(r.Approvers[:i], who) {
-				return errors.New(action + "의 approvers는 서로 다른 person:<id>여야 함")
+			if err := checkPerson(who); err != nil {
+				return fmt.Errorf("%q의 approvers %w", action, err)
+			}
+			if slices.Contains(r.Approvers[:i], who) {
+				return fmt.Errorf("%q의 approvers에 %q가 두 번 있음", action, who)
 			}
 		}
 	}
