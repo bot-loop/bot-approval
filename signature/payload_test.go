@@ -44,6 +44,12 @@ func TestSign_RejectsInvalidPayload(t *testing.T) {
 		}},
 		{"승인자 중복", "approvers", "duplicate", func(p *Payload) { p.Approvers = []string{"a", "a"} }},
 		{"승인자 빈 이름", "approvers", "length_or_control", func(p *Payload) { p.Approvers = []string{""} }},
+		{"승인자 129바이트", "approvers", "length_or_control", func(p *Payload) { p.Approvers = []string{strings.Repeat("a", 129)} }},
+		{"승인자 제어 문자", "approvers", "length_or_control", func(p *Payload) { p.Approvers = []string{"a\nb"} }},
+		{"승인자 UTF-8 아님", "approvers", "length_or_control", func(p *Payload) { p.Approvers = []string{"a\xffb"} }},
+		{"승인자 쉼표", "approvers", "comma", func(p *Payload) { p.Approvers = []string{"person:kim,lee"} }},
+		{"둘째 승인자 쉼표", "approvers", "comma", func(p *Payload) { p.Approvers = []string{"alice", "kim,lee"} }},
+		{"승인자 중복보다 쉼표가 먼저", "approvers", "comma", func(p *Payload) { p.Approvers = []string{"a", "a", "kim,lee"} }},
 		{"approved_at 0", "approved_at", "not_positive", func(p *Payload) { p.ApprovedAt = 0 }},
 		{"expires_at 같음", "expires_at", "not_after_approved_at", func(p *Payload) { p.ExpiresAt = p.ApprovedAt }},
 		{"expires_at 너무 김", "expires_at", "exceeds_max_ttl", func(p *Payload) { p.ExpiresAt = p.ApprovedAt + 86401 }},
@@ -120,6 +126,11 @@ func TestSign_AcceptsBoundaries(t *testing.T) {
 	p.Params[1] = IntParam("min", -(1<<53 - 1))
 	p.Attachments = manyAttachments(8)
 	p.Attachments[0].Size = 1 << 20
+	if _, err := s.Sign(p); err != nil {
+		t.Fatal(err)
+	}
+	p = validPayload()
+	p.Approvers = []string{strings.Repeat("a", 128), "person:김 이"}
 	if _, err := s.Sign(p); err != nil {
 		t.Fatal(err)
 	}

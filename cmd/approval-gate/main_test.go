@@ -525,12 +525,17 @@ func TestBinary_LogsHideSecretsAndContent(t *testing.T) {
 
 func TestBinary_ExitCodes(t *testing.T) {
 	h := newHarness(t)
+	commaRules := filepath.Join(t.TempDir(), "rules.json")
+	if err := os.WriteFile(commaRules, []byte(strings.Replace(rulesJSON, "person:alice", "person:kim,lee", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for name, tc := range map[string]struct {
 		key, value string
 		code       int
 	}{
 		"설정 오류":      {"APPROVAL_STORE", "memory", 2},
 		"설정 파일 오류":   {"APPROVAL_RULES_FILE", "/nonexistent", 2},
+		"쉼표가 든 승인자":  {"APPROVAL_RULES_FILE", commaRules, 2},
 		"소유 팀 파일 없음": {"APPROVAL_OWNERS_FILE", "", 2},
 		"평문 원본 주소":   {"APPROVAL_PROPOSAL_API_URL", "http://ontology.internal", 2},
 		"저장소 열기 실패":  {"APPROVAL_SQLITE_PATH", "/nonexistent/a.db", 1},

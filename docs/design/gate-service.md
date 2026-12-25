@@ -549,9 +549,10 @@ type Delivery interface {
 |---|---|---|
 | 액션 | 공유 벡터의 `defs`와 같은 배열: `[{"action","version","description","risk","revert_kind","revert_action","params":[{"name","type"}]}]` | `signature.NewActionDefs`. 비어 있으면 거부 |
 | 규칙 | `{"create_issue":{"min_approvals":1,"approvers":["person:alice"]}}` | 액션 파일과 액션 이름 집합이 같음. `min_approvals` 1~16, `risk: high`면 2 이상. 승인자는 `person:`으로 시작하고 서로 다르며 `min_approvals`명 이상 |
-| 사용자 | `{"T0001/U0001":"person:alice"}` | 값은 `person:`으로 시작 |
+| 사용자 | `{"T0001/U0001":"person:alice"}` | 값은 `person:<id>` |
 | 소유 팀(#30) | `{"jira_project_owners":{"PROJ":"team:devex"},"repo_owned_by":{"bot-loop/bot-guard":"team:devex"},"team_members":{"team:devex":["person:alice"]}}` | 키 형식, 팀은 `team:<slug>`, 소유 팀마다 구성원 한 명 이상. 이슈 액션이 있는데 파일이 없으면 시작하지 않음 |
 
+- 규칙, 사용자, 소유 팀 파일의 `person:<id>`는 접두사까지 128바이트 이하이고 제어 문자와 쉼표가 없어야 함. 승인 문서의 승인자 규칙과 같은 함수(`signature.CheckApproverName`)로 봄
 - 액션 파일은 `bot-guard`가 고정한 정의와 값이 같아야 함. 다르면 실행기가 `card_mismatch`로 거부함. 온톨로지 정의 파일에서 직접 읽는 일은 #13
 - `ActionDetail.Params`는 정의의 파라미터 순서로 다시 놓음. JSON 객체의 순서를 원본이 지키지 않아도 문서의 키 순서가 정의와 같음. 정의에 없는 이름은 뒤에 붙여 `ErrCard`가 나게 둠
 

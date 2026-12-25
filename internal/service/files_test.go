@@ -91,6 +91,40 @@ func TestLoadFiles_Rejects(t *testing.T) {
 	}
 }
 
+// 승인 문서에 넣을 수 없는 사람 ID는 세 파일 어디에 있어도 시작할 때 파일과 사유를 밝혀 거부한다.
+func TestLoadFiles_RejectsPersonOutsideApproverRule(t *testing.T) {
+	loadWith := func(t *testing.T, file, id string) error {
+		t.Helper()
+		bodies := map[string]string{"rules.json": rulesJSON, "users.json": usersJSON, "owners.json": ownersJSON}
+		bodies[file] = swap(t, bodies[file], `"person:bob"`, id)
+		_, err := LoadFiles(writeFile(t, "actions.json", actionsJSON, 0o600), writeFile(t, "rules.json", bodies["rules.json"], 0o600),
+			writeFile(t, "users.json", bodies["users.json"], 0o600), writeFile(t, "owners.json", bodies["owners.json"], 0o600))
+		return err
+	}
+	cases := []struct{ name, id, reason string }{
+		{"쉼표", `"person:kim,lee"`, "comma"},
+		{"제어 문자", `"person:kim\nlee"`, "length_or_control"},
+		{"129바이트", `"person:` + strings.Repeat("a", 122) + `"`, "length_or_control"},
+		{"ID 빔", `"person:"`, personPrefix},
+		{"접두사 없음", `"bob"`, personPrefix},
+	}
+	for _, file := range []string{"rules.json", "users.json", "owners.json"} {
+		for _, c := range cases {
+			t.Run(file+"/"+c.name, func(t *testing.T) {
+				err := loadWith(t, file, c.id)
+				if err == nil || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), c.reason) {
+					t.Fatalf("받았거나 파일과 사유가 오류에 없음: %v", err)
+				}
+			})
+		}
+		t.Run(file+"/128바이트는 받음", func(t *testing.T) {
+			if err := loadWith(t, file, `"person:`+strings.Repeat("a", 121)+`"`); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestFileRoles(t *testing.T) {
 	roles := fileRoles(testFiles(t).Rules)
 	p := approval.Proposal{Action: "block_ip"}

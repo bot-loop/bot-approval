@@ -3,6 +3,7 @@ package signature
 import (
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -59,6 +60,26 @@ func isHex(s string, n int) bool { return len(s) == n && hexRE.MatchString(s) }
 // violation은 처음 어긴 필드 규칙이다. 코드는 bot-guard의 field·reason과 같다.
 type violation struct{ field, reason string }
 
+// approverReason은 승인자 이름 하나가 어긴 규칙의 사유다. 맞으면 빈 문자열이다.
+func approverReason(who string) string {
+	switch {
+	case who == "" || len(who) > 128 || hasControl(who):
+		return "length_or_control"
+	case strings.Contains(who, ","): // 실행 기록의 bot.approved_by가 이름을 쉼표로 이어 적는다
+		return "comma"
+	}
+	return ""
+}
+
+// CheckApproverName은 승인 문서에 넣을 수 없는 승인자 이름이면 ErrInvalidPayload를 돌려준다.
+// 승인자 명단을 읽는 쪽이 서명 전에 같은 규칙으로 거르는 데 쓴다.
+func CheckApproverName(who string) error {
+	if reason := approverReason(who); reason != "" {
+		return fmt.Errorf("%w: approvers %s", ErrInvalidPayload, reason)
+	}
+	return nil
+}
+
 // validate는 표 순서대로 검사해 첫 위반을 돌려준다. 발급과 검증이 함께 쓴다.
 // maxTTLSecs는 검증기 설정의 max_ttl_secs다.
 func (p Payload) validate(maxTTLSecs int64) *violation {
@@ -76,11 +97,14 @@ func (p Payload) validate(maxTTLSecs int64) *violation {
 	case len(p.Approvers) == 0 || len(p.Approvers) > 16:
 		return &violation{"approvers", "count"}
 	}
+	for _, who := range p.Approvers {
+		if reason := approverReason(who); reason != "" {
+			return &violation{"approvers", reason}
+		}
+	}
+	// 이름 규칙을 모두 본 뒤 중복을 본다. bot-guard와 순서가 같아야 사유도 같다
 	seen := make(map[string]bool, len(p.Approvers))
 	for _, who := range p.Approvers {
-		if who == "" || len(who) > 128 || hasControl(who) {
-			return &violation{"approvers", "length_or_control"}
-		}
 		if seen[who] {
 			return &violation{"approvers", "duplicate"}
 		}
